@@ -364,10 +364,6 @@ COMMAND_ALIASES: Dict[str, str] = {
     "전적": "lookup",
     "전적조회": "lookup",
     "lookup": "lookup",
-    # v41: 유튜브 다운로드 복구 (yt-dlp 강제 업데이트 확인)
-    "유튜브복구": "ytdlpfix",
-    "유튜브업데이트": "ytdlpfix",
-    "ytdlpfix": "ytdlpfix",
 }
 
 
@@ -895,7 +891,7 @@ def _maybe_auto_update_ytdlp(
     """모든 클라이언트·형식 우회가 실패했을 때 yt-dlp 를 자동 업데이트한다 (기본 6시간 쿨다운).
 
     반환: (실제로 새 버전으로 바뀌었는지, 사용자에게 보여 줄 짧은 설명)
-    force=True 면 쿨다운을 무시한다 (!!유튜브복구).
+    force=True 면 쿨다운을 무시한다.
     """
     now_ts = time.time() if now is None else float(now)
     state = _read_update_state()
@@ -1011,15 +1007,9 @@ def humanize_ytdlp_error(exc: object) -> str:
     msg = str(exc or "")
     low = msg.lower()
     if _is_bot_check_error(exc):
-        return (
-            "유튜브가 '로봇이 아닌지 확인(로그인 확인)'을 요구했어요. 잠시 후 다시 시도해 보시고, "
-            "계속되면 `!!유튜브복구` 를 입력해 주세요."
-        )
+        return "유튜브가 '로봇이 아닌지 확인(로그인 확인)'을 요구했어요. 잠시 후 다시 시도해 주세요."
     if _is_403_error(exc):
-        return (
-            "유튜브가 이 요청을 거부했어요(HTTP 403 Forbidden). "
-            "잠시 뒤 다시 시도해 보시고, 계속되면 `!!유튜브복구` 를 입력해 주세요."
-        )
+        return "유튜브가 이 요청을 거부했어요(HTTP 403 Forbidden). 잠시 뒤 다시 시도해 주세요."
     if "age" in low and ("confirm" in low or "restricted" in low or "sign in" in low):
         return "연령 확인이 필요한 영상이라 재생할 수 없어요."
     if "private video" in low or "video unavailable" in low or "this video is not available" in low:
@@ -1027,7 +1017,7 @@ def humanize_ytdlp_error(exc: object) -> str:
     if "members-only" in low or "join this channel" in low:
         return "멤버십 전용 영상이라 재생할 수 없어요."
     if "requested format is not available" in low or "no video formats found" in low or "no playable audio stream" in low:
-        return "재생할 수 있는 음원을 찾지 못했어요. 잠시 뒤 다시 시도하거나 `!!유튜브복구` 를 입력해 주세요."
+        return "재생할 수 있는 음원을 찾지 못했어요. 잠시 뒤 다시 시도해 주세요."
     if "timed out" in low or "timeout" in low:
         return "유튜브 응답이 너무 늦어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
     if "getaddrinfo" in low or "unable to download webpage" in low or "connection" in low:
@@ -1522,7 +1512,7 @@ def _build_download_error_message(track: Track, exc: object, tried: List[str], y
     if track.from_direct_link:
         parts.append("🔗 링크로 지정하신 영상이라 다른 곡으로 자동 대체하지 않았어요.")
     if _is_bot_check_error(exc) or _is_403_error(exc):
-        parts.append("계속 막히면 잠시 뒤 다시 시도하거나 `!!유튜브복구` 를 입력해 주세요.")
+        parts.append("계속 막히면 잠시 뒤 다시 시도해 주세요.")
     return "\n".join(parts)
 
 
@@ -2596,15 +2586,6 @@ def build_help_embed() -> discord.Embed:
             "서든어택 A보급창고 최근 20판(공방 제외·클랜전/랭크전)을 1줄로 요약해요.\n"
             f"예) `{p}조회 선심` → `20판-선심 228킬 143데스 61.5% 헤드샷 8.8%`\n"
             f"별칭: `{p}전적`, `{p}전적조회`, `{p}lookup` · 여러 명을 연달아 쳐도 한 명씩 차례대로 조회해요."
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name=f"🛠️ `{p}유튜브복구`",
-        value=(
-            "유튜브가 403 등으로 막혔을 때 yt-dlp 를 최신 버전으로 강제 업데이트해 복구를 시도해요.\n"
-            "(재생이 막히면 자동으로도 6시간에 한 번 업데이트를 시도해요)\n"
-            f"예) `{p}유튜브복구` · 별칭: `{p}유튜브업데이트`, `{p}ytdlpfix`"
         ),
         inline=False,
     )
@@ -3916,43 +3897,6 @@ class MusicBot(discord.Client):
         await self._edit_status(
             status_message, message.channel, content=format_lookup_summary(result)
         )
-
-    # ---------- 명령어: 유튜브 복구 (v41) ----------
-
-    async def cmd_ytdlpfix(self, message: discord.Message, arg: str) -> None:
-        """!!유튜브복구 : yt-dlp 를 강제로 최신 버전으로 올려 보고 결과를 알려 준다."""
-        status_message = None
-        try:
-            status_message = await message.channel.send(
-                "🛠️ 유튜브 다운로드 복구(yt-dlp 업데이트 확인) 중..."
-            )
-        except Exception:  # noqa: BLE001
-            status_message = None
-        loop = asyncio.get_running_loop()
-        old_ver = _ytdlp_version()
-        try:
-            updated, detail = await loop.run_in_executor(
-                None, lambda: _maybe_auto_update_ytdlp("수동 !!유튜브복구", force=True)
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("수동 yt-dlp 업데이트 오류")
-            await self._edit_status(
-                status_message, message.channel, content=f"⚠️ 업데이트 중 오류: {shorten(str(exc), 150)}"
-            )
-            return
-        new_ver = _ytdlp_version() or old_ver
-        last_client = get_last_good_client() or "아직 없음"
-        if updated:
-            text = (
-                f"✅ 유튜브 복구 완료 — yt-dlp {old_ver} → {new_ver} 로 자동 업데이트했어요. "
-                "이제 다시 `!!재생` 해 보세요."
-            )
-        else:
-            text = (
-                f"ℹ️ {detail} — 현재 yt-dlp {new_ver}. 마지막 성공 클라이언트: {last_client}\n"
-                "유튜브가 계속 막으면 잠시 뒤 다시 시도해 주세요."
-            )
-        await self._edit_status(status_message, message.channel, content=text)
 
 
 # --------------------------------------------------------------------------

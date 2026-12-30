@@ -1,8 +1,7 @@
 {
- "version": 42,
- "notes": "v42 저장소 주소 전환 — 자동 업데이트(UPDATE_BASE_URL)·릴스 대기열(IG_QUEUE_URL)·블로그 디스코드 아이콘(BLOG_WEBHOOK_AVATAR_URL), 그리고 주식 알림 아이콘(check.py WEBHOOK_AVATAR_URL)을 모두 djarudtlr111-code/Pocheon-car 저장소로 바꿈. 기능 변경 없음(기존 v41 그대로).",
+ "version": 43,
+ "notes": "v43: 수동 유튜브 복구 명령어 제거(자동 복구 유지)",
  "files": [
-  "bot_panel.py",
-  "check.py"
+  "music_bot.py"
  ]
 }
