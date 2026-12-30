@@ -67,6 +67,7 @@ WEBHOOK_FILE = BASE_DIR / "rsi_webhook.txt"
 LATEST_FILE = BASE_DIR / "rsi_latest.json"
 STATE_FILE = BASE_DIR / "rsi_state.json"
 RELOAD_FILE = BASE_DIR / "rsi_reload.flag"
+CIRCUIT_BREAKER_FILE = BASE_DIR / "circuit_breaker.json"   # v45: 차단기 상태 (전부 실패할 때도 갱신)
 # v25: 월 08:00 ~ 토 10:00 KST 60초 · 토 10:00 ~ 월 08:00 KST 조회 완전 중지
 POLL_ACTIVE_SEC = 60
 WEEKEND_STOP_START_SEC = 10 * 3600      # 토요일 10:00 KST 부터 조회 중지
@@ -91,6 +92,24 @@ def _write_latest(payload: dict) -> None:
     tmp = LATEST_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, LATEST_FILE)
+
+
+def _write_circuit_breaker_file() -> None:
+    """v45: 연속 오류 차단기 상태를 작은 파일(circuit_breaker.json)에도 남긴다.
+
+    조회가 전부 실패해 rsi_latest.json 을 못 쓸 때도 /status 에서 열림 상태를 볼 수 있게.
+    """
+    try:
+        fn = getattr(check, "yahoo_circuit_status", None)
+        if not callable(fn):
+            return
+        data = fn()
+        data["updated_at"] = datetime.now(check.KST).strftime("%m/%d %H:%M:%S")
+        tmp = CIRCUIT_BREAKER_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, CIRCUIT_BREAKER_FILE)
+    except Exception:  # noqa: BLE001 — 진단 파일이 루프를 막지 않게
+        pass
 
 
 def dd_level(drop: float, dd_start: float, dd_step: float) -> int:
@@ -383,6 +402,9 @@ def run_once() -> None:
         "names": names,
         # v29: 이번 사이클 차트 조회 집계 — v30: full/delta/errors + seconds·http_requests·connects
         "fetch_stats": dict(getattr(check, "LAST_FETCH_STATS", {}) or {}),
+        # v45: 연속 오류 차단기 상태 (열림/연속 실패 수/재시도까지 남은 초/사유)
+        "circuit_breaker": (check.yahoo_circuit_status()
+                            if hasattr(check, "yahoo_circuit_status") else {}),
         # v31: 타이밍 진단 (조회·기록 전 소요, 직전 대기 실제/목표 초, run_once 전체 소요)
         "timing": {
             "collect_sec": round(t_collect, 1),
@@ -395,6 +417,7 @@ def run_once() -> None:
         "rows": list(by_sym.values()),
     }
     _write_latest(payload)
+    _write_circuit_breaker_file()
     try:
         _run_once_after_write(payload, now_kst, symbols, threshold, dd_start, dd_step, fresh)
     finally:
@@ -632,6 +655,11 @@ def main() -> None:
     · 대기 중 rsi_reload.flag·rsi_config.json 이 바뀌면 그때만 1회 갱신 후 다시 월 08:00까지 대기.
     · 그 외 구간은 60초 간격으로 조회하고, 토 10:00 경계가 먼저 오면 그 경계에서 멈춘다.
     """
+    # v45: PID 락(rsi_loop.lock) — 이미 다른 1분 RSI 가 돌고 있으면 깔끔히 종료(exit 0)
+    lock_ok, _lock_fp = check.acquire_pid_lock("rsi_loop", BASE_DIR)
+    if not lock_ok:
+        print("[RSI 잠금] 1분 RSI 가 이미 다른 곳에서 실행 중 — 중복 실행을 종료합니다 (exit 0)")
+        return
     print("[RSI] v25 감시 시작! (월 08:00~토 10:00 KST 60초마다 · 토 10:00~월 08:00 KST 조회 중지)")
     while True:
         cfg_stamp = _config_stamp()
@@ -640,6 +668,7 @@ def main() -> None:
                 run_once()
             except Exception as exc:
                 print(f"[RSI 오류] {exc}")
+                _write_circuit_breaker_file()
         try:
             wait_sec = _loop_wait_seconds()
         except Exception as exc:
@@ -659,6 +688,7 @@ def main() -> None:
                     run_once()
                 except Exception as exc:
                     print(f"[RSI 오류] {exc}")
+                    _write_circuit_breaker_file()
             else:
                 print("[RSI] 설정 변경 감지 → 즉시 다시 갱신")
 

@@ -224,6 +224,41 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TOKEN_FILE = os.path.join(BASE_DIR, "token.txt")
 COOKIES_FILE = os.path.join(BASE_DIR, "cookies.txt")
 
+# v45: 중복 실행 방지 PID 락 — fcntl.flock(LOCK_EX|LOCK_NB). SIGKILL 로 죽어도 OS 가 즉시 풀어 준다.
+_INSTANCE_LOCK_HANDLES: Dict[str, object] = {}
+
+
+def _acquire_instance_lock(name: str = "music_bot"):
+    """음악봇 인스턴스 락을 잡는다. 성공 (True, 핸들) · 이미 다른 음악봇이 돌고 있으면 (False, None)."""
+    try:
+        import fcntl
+    except ImportError:  # 비유닉스 개발 PC — 잠금 생략
+        return True, None
+    path = os.path.join(BASE_DIR, f"{name}.lock")
+    try:
+        fp = open(path, "a+", encoding="utf-8")
+    except OSError as exc:
+        print(f"[잠금] 락 파일을 열 수 없어 잠금을 건너뜁니다: {exc}")
+        return True, None
+    try:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            fp.close()
+        except OSError:
+            pass
+        return False, None
+    try:
+        fp.seek(0)
+        fp.truncate()
+        fp.write(f"{os.getpid()}\n")
+        fp.flush()
+    except OSError:
+        pass
+    # GC 로 핸들이 닫혀 락이 풀리지 않게 모듈에 보관한다.
+    _INSTANCE_LOCK_HANDLES[name] = fp
+    return True, fp
+
 # 유튜브 음원을 임시로 내려받아 두는 폴더 (재생이 끝나면 바로 지운다)
 MUSIC_CACHE_DIR = os.path.join(tempfile.gettempdir(), "seonsim_music_cache")
 MUSIC_CACHE_MAX_AGE_SEC = 24 * 60 * 60   # 24시간이 지난 잔여 파일은 자동 정리
@@ -4228,6 +4263,12 @@ def main() -> int:
 
     if "--check" in sys.argv:
         return run_self_check()
+
+    # v45: 이미 다른 음악봇이 돌고 있으면 새로 뜨지 않고 깔끔히 종료(exit 0 — 크래시 아님)
+    lock_ok, _lock_fp = _acquire_instance_lock("music_bot")
+    if not lock_ok:
+        print("[잠금] 음악봇이 이미 다른 곳에서 실행 중이에요 — 중복 실행을 종료합니다 (exit 0)")
+        return 0
 
     print_startup_info()
 

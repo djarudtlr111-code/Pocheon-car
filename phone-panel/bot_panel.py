@@ -44,7 +44,10 @@ CF_PID_FILE = BASE_DIR / "cf.pid"
 NEXON_KEY_FILE = BASE_DIR / "nexon_api_key.txt"
 STATE_FILE = BASE_DIR / "panel_state.json"
 BLOG_STATE_FILE = BASE_DIR / "blog_state.json"
+CIRCUIT_BREAKER_FILE = BASE_DIR / "circuit_breaker.json"   # v45: rsi_loop 이 쓰는 차단기 상태
 PORT = int(os.environ.get("SEONSIM_PORT", "8090"))
+# v45: 자식 프로세스 이름 ↔ PID 락 파일 이름
+PROC_LOCK_NAMES = {"bot": "music_bot", "rsi": "rsi_loop"}
 
 # ---- v34: 📞 문의 메모·사진 (기기 로컬 전용 — 공개 저장소에 절대 올리지 않는다)
 INQ_FILE = BASE_DIR / "inquiries.json"
@@ -429,11 +432,54 @@ def get_want(key: str) -> bool:
     return bool(state.get(key))
 
 
+class _PidLockProc:
+    """v45: PID 락을 잡고 살아 있는 바깥 인스턴스(예전 패널이 띄운 채 남은 봇)를 _procs 자리에 대신 놓는 어댑터."""
+
+    def __init__(self, pid: int, needle: str):
+        self.pid = int(pid)
+        self._needle = needle
+        self.returncode = None
+
+    def poll(self):
+        if _pid_alive(self.pid, self._needle):
+            return None
+        self.returncode = 0
+        return 0
+
+    def wait(self, timeout=None):
+        deadline = None if timeout is None else time.time() + float(timeout)
+        while self.poll() is None:
+            if deadline is not None and time.time() >= deadline:
+                raise subprocess.TimeoutExpired("pidlock", timeout)
+            time.sleep(0.05)
+        return self.returncode
+
+    def kill(self):
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def start_proc(key: str) -> tuple[bool, str]:
     if is_running(key):
         if key in WATCHDOG_LABELS:
             _set_want(key, True)
         return True, "이미 실행 중"
+    # v45: PID 락을 다른 인스턴스가 잡고 있으면 새로 띄우지 않는다 (중복 실행 방지)
+    lock_name = PROC_LOCK_NAMES.get(key, "")
+    if lock_name and hasattr(check, "pid_lock_held") and check.pid_lock_held(lock_name, BASE_DIR):
+        pid = check.read_pid_lock_pid(lock_name, BASE_DIR)
+        needle = "music_bot" if key == "bot" else "rsi_loop"
+        if pid and _pid_alive(pid, needle):
+            # 살아 있는 바깥 인스턴스를 가져와 관리한다 (상태·정지·재시작이 그대로 동작)
+            _procs[key] = _PidLockProc(pid, needle)
+            if key in WATCHDOG_LABELS:
+                _set_want(key, True)
+                _watchdog_state["started_at"][key] = time.monotonic()
+            _save_panel_state()
+            return True, "이미 실행 중 (PID 락)"
+        return False, "이미 다른 인스턴스가 실행 중이에요 (PID 락)"
     if key == "bot":
         if not TOKEN_FILE.exists() or not TOKEN_FILE.read_text(encoding="utf-8", errors="replace").strip():
             return False, "봇 토큰을 먼저 저장해 주세요."
@@ -740,6 +786,11 @@ def restart_panel() -> None:
     새 bot_panel 이 같은 포트를 다시 열면 기존 trycloudflare 주소가 그대로 유지된다.
     """
     _save_panel_state()  # 지금 켜져 있던 상태(봇·RSI·cf)를 남겨 _restore_state() 가 다시 켜게 한다
+    # v45: os.execv 전에 bot_panel PID 락을 먼저 놓는다 (새 v45 프로세스가 락을 다시 잡을 수 있게)
+    try:
+        check.release_pid_lock("bot_panel")
+    except Exception:  # noqa: BLE001
+        pass
     for key in ("bot", "rsi"):
         p = _procs.get(key)
         if p is not None and p.poll() is None:
@@ -1415,6 +1466,60 @@ _blog_rank_lock = threading.Lock()
 _blog_rank_wake = threading.Event()
 _blog_rank_last_slot = ""   # 중복 실행 방지 — 마지막으로 실행한 슬롯 키 (YYYY-MM-DDTHH:MM)
 
+# v45: 상위노출 확인 연속 실패 차단기 — 3번 연속 실패하면 30분 → 1시간 → 2시간(상한) 쉰다.
+#  · 쉬는 동안에는 네이버를 아예 부르지 않고 직전 값을 유지한다.
+#  · 차단기가 열리는 순간 #에이전트 웹훅으로 1건만 알린다 (6시간 쿨다운).
+BLOG_RANK_CB_THRESHOLD = 3
+BLOG_RANK_CB_COOLDOWNS = (1800.0, 3600.0)   # 30분 → 60분 → 2배씩(상한 2시간)
+BLOG_RANK_CB_MAX_COOLDOWN = 7200.0
+BLOG_RANK_CB_NOTIFY_COOLDOWN = 6 * 3600.0
+_BLOG_RANK_CB = check.CircuitBreaker(
+    "blog_rank", BLOG_RANK_CB_THRESHOLD, BLOG_RANK_CB_COOLDOWNS, BLOG_RANK_CB_MAX_COOLDOWN)
+_blog_rank_notify_state = {"last_at": 0.0, "count": 0}
+
+
+def reset_blog_rank_breaker() -> None:
+    """v45: 블로그 순위 차단기·알림 상태를 초기화 (테스트·수동 복구용)."""
+    _BLOG_RANK_CB.reset()
+    _blog_rank_notify_state["last_at"] = 0.0
+    _blog_rank_notify_state["count"] = 0
+
+
+def blog_rank_breaker_status(now=None) -> dict:
+    """GET /status 용 블로그 순위 연속 실패 차단기 요약."""
+    st = _BLOG_RANK_CB.snapshot(now)
+    st["notify_count"] = int(_blog_rank_notify_state["count"])
+    return st
+
+
+def _notify_blog_rank_breaker(reason: str, cooldown_sec: float, sender=None) -> bool:
+    """차단기가 열렸을 때 #에이전트 웹훅으로 1건만 알린다 (6시간 쿨다운)."""
+    now = _BLOG_RANK_CB.clock_now()
+    last = float(_blog_rank_notify_state.get("last_at") or 0.0)
+    if last > 0 and (now - last) < BLOG_RANK_CB_NOTIFY_COOLDOWN:
+        return False
+    webhook = get_agent_webhook()
+    if sender is None and not webhook:
+        print("[블로그순위] #에이전트 웹훅 미설정 — 차단기 알림 건너뜀")
+        return False
+    mins = max(1, int(round(cooldown_sec / 60.0)))
+    payload = {
+        "allowed_mentions": {"parse": []},
+        "content": (f"📝 블로그 순위 확인이 {BLOG_RANK_CB_THRESHOLD}번 연속 실패해 "
+                    f"{mins}분간 쉬었다가 다시 확인합니다 · {str(reason or '')[:120]}"),
+    }
+    try:
+        if sender is not None:
+            sender(webhook, payload)
+        else:
+            check.post_discord(webhook, payload)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[블로그순위] 차단기 알림 실패: {exc}")
+        return False
+    _blog_rank_notify_state["last_at"] = now
+    _blog_rank_notify_state["count"] = int(_blog_rank_notify_state.get("count") or 0) + 1
+    return True
+
 
 def load_blog_rank() -> dict:
     """blog_rank.json → {count, checked_at, keyword, ok, error}. 없거나 깨졌으면 기본값."""
@@ -1589,12 +1694,31 @@ def blog_rank_slot_due(next_slot: datetime, now: datetime | None, last_slot_key:
     return None if key == (last_slot_key or "") else key
 
 
-def blog_rank_check_once(fetcher=None, now: datetime | None = None) -> dict:
-    """상위노출 1회 확인 → blog_rank.json 저장. 실패하면 직전 성공 값(count·checked_at)을 유지한다."""
+def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None) -> dict:
+    """상위노출 1회 확인 → blog_rank.json 저장. 실패하면 직전 성공 값(count·checked_at)을 유지한다.
+
+    v45: 연속 3번 실패하면 차단기가 열려 30분 → 1시간 → 2시간(상한) 쉰다.
+         쉬는 동안에는 네이버를 아예 부르지 않고 직전 값을 그대로 돌려준다.
+         차단기가 열리는 순간 #에이전트 웹훅으로 1건만 알린다 (6시간 쿨다운).
+    """
     with _blog_rank_lock:
         prev = load_blog_rank()
         t = _as_kst(now)
         keyword = BLOG_RANK_KEYWORD
+        if not _BLOG_RANK_CB.allow():
+            retry = int(math.ceil(_BLOG_RANK_CB.retry_after()))
+            rec = {
+                "count": prev.get("count"),
+                "checked_at": prev.get("checked_at") or "",
+                "keyword": keyword,
+                "ok": False,
+                "error": (prev.get("error") or f"차단기 열림 ({_BLOG_RANK_CB.reason})")[:200],
+                "skipped": True,
+                "circuit_open": True,
+                "retry_after_sec": retry,
+            }
+            print(f"[블로그순위] 차단기 열림 — {retry}초 동안 확인을 건너뜁니다 ({_BLOG_RANK_CB.reason})")
+            return rec
         try:
             page = (fetcher or fetch_blog_rank_html)(keyword)
             posts = parse_blog_rank(page, BLOG_RANK_BLOG_IDS)
@@ -1605,6 +1729,7 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None) -> dict:
                 "ok": True,
                 "error": "",
             }
+            _BLOG_RANK_CB.record_success()
             print(f"[블로그순위] '{keyword}' 상위노출 {len(posts)}건 ({t.strftime('%m-%d %H:%M')})")
         except Exception as exc:  # noqa: BLE001 — 실패해도 패널을 막지 않는다
             record = {
@@ -1614,6 +1739,12 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None) -> dict:
                 "ok": False,
                 "error": str(exc)[:200],
             }
+            just_opened = _BLOG_RANK_CB.record_failure(record["error"])
+            if just_opened:
+                cooldown = _BLOG_RANK_CB.retry_after() or BLOG_RANK_CB_COOLDOWNS[0]
+                record["circuit_open"] = True
+                record["retry_after_sec"] = int(math.ceil(cooldown))
+                _notify_blog_rank_breaker(record["error"], cooldown, sender=sender)
             print(f"[블로그순위] 확인 실패 (직전 값 유지): {record['error']}")
         try:
             save_blog_rank(record)
@@ -1627,6 +1758,8 @@ def blog_rank_watch_loop() -> None:
 
     · 슬롯 시각을 넘겨 깨어나면(기기 잠자기 등) 한 번 보정 확인하고 다음 슬롯으로 넘어간다.
     · 같은 슬롯 키로는 두 번 실행하지 않는다(중복 실행 방지).
+    · v45: 연속 실패 차단기가 열리면 쉼이 끝날 때까지 아무것도 안 하고 잔다.
+           쉼이 끝나면 확인 요청 1번만 보내 성공하면 초기화, 실패하면 쉼을 한 단계 늘린다.
     """
     global _blog_rank_last_slot
     if BLOG_RANK_STARTUP_DELAY > 0:
@@ -1639,6 +1772,20 @@ def blog_rank_watch_loop() -> None:
     next_slot = blog_rank_next_slot(datetime.now(check.KST))
     while True:
         now = _as_kst()
+        retry_wait = _BLOG_RANK_CB.retry_after()   # 차단기가 열려 있으면 남은 쉼(초)
+        if retry_wait > 0:
+            woken = _blog_rank_wake.wait(min(retry_wait, 3600.0))
+            if woken:
+                _blog_rank_wake.clear()
+            continue
+        if _BLOG_RANK_CB.needs_probe():
+            # 쉼이 끝난 뒤 확인 요청 1회 — 성공하면 초기화, 실패하면 쉼을 한 단계 늘린다
+            try:
+                blog_rank_check_once()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[블로그순위] 차단기 확인 요청 오류: {exc}")
+            next_slot = blog_rank_next_slot(datetime.now(check.KST))
+            continue
         wait = (next_slot - now).total_seconds()
         if wait > 0:
             woken = _blog_rank_wake.wait(min(wait, 3600.0))
@@ -3091,6 +3238,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/health":
+            # v45: 반죽음(deadlock) 자가 점검용 — PIN·잠금 카운트를 건드리지 않는 초경량 응답
+            self._send_json({"ok": True})
+            return
         if path == "/blog_rank":
             # v40: 공개 읽기 전용 — 숫자·시각·키워드만 (관리자 페이지가 PIN 없이 읽는다. 개인정보 없음)
             self._send_json(blog_rank_public())
@@ -3121,6 +3272,7 @@ class Handler(BaseHTTPRequestHandler):
             with _tunnel_lock:
                 turl = _tunnel_url
             cfg = check.load_config()
+            rsi_latest = read_rsi_latest()
             self._send_json({
                 "bot_running": is_running("bot"),
                 "rsi_running": is_running("rsi"),
@@ -3146,7 +3298,9 @@ class Handler(BaseHTTPRequestHandler):
                 "tunnel_url": turl,
                 "pin_suffix": f"/?pin={pin}" if pin else "",
                 "rsi_config": cfg,
-                "rsi_latest": read_rsi_latest(),
+                "rsi_latest": rsi_latest,
+                # v45: 감독 스크립트·부팅 자동시작·배터리 온도·연속 오류 차단기·고아 정리·주간 리프레시·자가 점검
+                "stability": stability_status(rsi_latest),
                 "reels_queue_count": reels_queue_count(),
             })
             return
@@ -3661,14 +3815,1019 @@ def acquire_termux_wakelock() -> dict:
     return dict(_wakelock_state)
 
 
+# ---------------------------------------------------------------- v45: 안정성 강화 팩
+#  #2 감독 루프(supervisor.sh) · #3 연속 오류 차단기(blog_rank, check.py 의 야후 차단기) ·
+#  #5 Termux:Boot 부팅 자동 시작 · 배터리 온도 가벼운 경고 · 고아 ffmpeg/yt-dlp 정리 ·
+#  임시 음원 찌꺼기 정리 · 주 1회 일요일 새벽 클린 리프레시 · /health 반죽음 자가 점검
+
+POCHEON_MANAGED_MARKER = "# pocheon-managed"
+SUPERVISOR_SCRIPT_NAME = "supervisor.sh"
+BOOT_SCRIPT_NAME = "start_pocheon_boot.sh"
+TERMUX_BOOT_SCRIPT_NAME = "start_pocheon.sh"
+
+_stability_state_lock = threading.RLock()
+_stability_state = {
+    "supervisor": {},
+    "boot": {},
+    "orphan_reaper": {"last_run_at": "", "last_count": 0, "reaped_total": 0, "last_reaped": []},
+    "temp_cleanup": {"at": "", "files_removed": 0, "bytes_freed": 0, "last_day_kst": "", "removed": []},
+    "weekly_refresh": {"last_skipped_at": "", "last_skipped_reason": "", "last_result": ""},
+}
+
+
+def _script_ready(path) -> bool:
+    try:
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+def _bash_dq(text: str) -> str:
+    """쌍따옴표 안에 넣을 경로를 bash 안전하게 이스케이프."""
+    return (str(text).replace("\\", "\\\\").replace('"', '\\"')
+            .replace("$", "\\$").replace("`", "\\`"))
+
+
+_SUPERVISOR_TEMPLATE = """#!/data/data/com.termux/files/usr/bin/bash
+# pocheon-managed — v45 공기계 리모컨 감독 루프 (bot_panel.py 자동 재시작)
+# · 정상 종료(exit 0) 또는 stop_supervisor 파일이 생기면 깔끔히 끝낸다.
+# · 일반 비정상 종료: 3초 뒤 다시 시작.
+# · 60초 안에 5번 넘게 비정상 종료하면 과열·연속 충돌 방지를 위해 60초 쉰다.
+# · POCHEON_SUPERVISED=1 — 이 감독 아래일 때만 /health 자가 점검이 os._exit(2) 로 재시작을 요청한다.
+cd "@@PANEL_DIR@@" || exit 1
+export POCHEON_SUPERVISED=1
+STOP_FILE="stop_supervisor"
+CRASH_WINDOW=60
+CRASH_LIMIT=5
+CRASH_COUNT=0
+WINDOW_START=$(date +%s)
+
+while true; do
+  if [ -f "$STOP_FILE" ]; then
+    echo "[supervisor] stop_supervisor 감지 — 종료합니다 ($(date '+%Y-%m-%d %H:%M:%S'))"
+    exit 0
+  fi
+  echo "[supervisor] bot_panel.py 시작 ($(date '+%Y-%m-%d %H:%M:%S'))"
+  python3 bot_panel.py
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "[supervisor] 정상 종료(exit 0) — 감독 루프 종료"
+    exit 0
+  fi
+  if [ -f "$STOP_FILE" ]; then
+    echo "[supervisor] stop_supervisor 감지 — 종료합니다 ($(date '+%Y-%m-%d %H:%M:%S'))"
+    exit 0
+  fi
+  now=$(date +%s)
+  if [ $((now - WINDOW_START)) -ge "$CRASH_WINDOW" ]; then
+    WINDOW_START=$now
+    CRASH_COUNT=0
+  fi
+  CRASH_COUNT=$((CRASH_COUNT + 1))
+  if [ "$CRASH_COUNT" -ge "$CRASH_LIMIT" ]; then
+    echo "[supervisor] ${CRASH_WINDOW}초 안에 ${CRASH_COUNT}회 비정상 종료(exit $rc) — 과열 방지 ${CRASH_WINDOW}초 대기"
+    sleep "$CRASH_WINDOW"
+    CRASH_COUNT=0
+    WINDOW_START=$(date +%s)
+  else
+    echo "[supervisor] 비정상 종료(exit $rc) — 3초 후 재시작"
+    sleep 3
+  fi
+done
+"""
+
+_BOOT_TEMPLATE = """#!/data/data/com.termux/files/usr/bin/bash
+# pocheon-managed — v45 Termux:Boot 부팅 자동 시작
+# 부팅 직후 와이파이가 붙을 때까지 15초 기다렸다가 감독 루프(supervisor.sh)를 백그라운드로 띄운다.
+termux-wake-lock >/dev/null 2>&1
+sleep 15
+cd "@@PANEL_DIR@@" || exit 1
+nohup ./supervisor.sh >> supervisor.log 2>&1 &
+echo "[boot] supervisor.sh 시작 ($(date '+%Y-%m-%d %H:%M:%S'))" >> supervisor.log
+exit 0
+"""
+
+
+def build_supervisor_script(panel_dir=None) -> str:
+    """v45: bot_panel.py 를 감싸는 감독 루프(supervisor.sh) 본문."""
+    d = panel_dir if panel_dir is not None else BASE_DIR
+    return _SUPERVISOR_TEMPLATE.replace("@@PANEL_DIR@@", _bash_dq(str(d)))
+
+
+def build_boot_script(panel_dir=None) -> str:
+    """v45: Termux:Boot 부팅 자동 시작 스크립트 본문."""
+    d = panel_dir if panel_dir is not None else BASE_DIR
+    return _BOOT_TEMPLATE.replace("@@PANEL_DIR@@", _bash_dq(str(d)))
+
+
+def _write_script_file(path: Path, content: str) -> tuple[bool, str]:
+    """스크립트를 0755 로 원자적으로 쓴다. '# pocheon-managed' 표시가 없는 남의 파일은 건드리지 않는다."""
+    try:
+        if path.exists():
+            try:
+                cur = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                cur = ""
+            if cur == content:
+                try:
+                    os.chmod(path, 0o755)
+                except OSError:
+                    pass
+                return False, "unchanged"
+            if POCHEON_MANAGED_MARKER not in cur:
+                return False, "user-file"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(content, encoding="utf-8")
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, path)
+        return True, "written"
+    except OSError as exc:
+        return False, f"error: {exc}"
+
+
+def ensure_supervisor_script(panel_dir=None) -> dict:
+    """v45: bot_panel.py 옆에 supervisor.sh (0755) 를 최신 내용으로 맞춘다."""
+    d = Path(panel_dir) if panel_dir is not None else BASE_DIR
+    path = d / SUPERVISOR_SCRIPT_NAME
+    changed, detail = _write_script_file(path, build_supervisor_script(d))
+    ready = _script_ready(path)
+    if changed:
+        print(f"[안정성] supervisor.sh 생성/갱신 ({path})")
+    return {"path": str(path), "ready": ready, "changed": changed, "detail": detail}
+
+
+def ensure_boot_scripts(panel_dir=None, home=None) -> dict:
+    """v45: Termux:Boot 자동 시작 스크립트를 안전하게 배치한다.
+
+    · ~/start_pocheon_boot.sh 는 항상 최신 내용으로 맞춘다 (우리 표시 없는 남의 파일은 보존).
+    · ~/.termux/boot 폴더가 이미 있으면(Termux:Boot 앱이 만든 폴더) 그 안에도 start_pocheon.sh 로 둔다.
+      폴더는 우리가 새로 만들지 않는다. 남의 파일(# pocheon-managed 없음)은 절대 덮어쓰지 않는다.
+    """
+    d = Path(panel_dir) if panel_dir is not None else BASE_DIR
+    h = Path(home) if home is not None else Path.home()
+    content = build_boot_script(d)
+    home_script = h / BOOT_SCRIPT_NAME
+    home_changed, home_detail = ((False, "no-home") if not h.is_dir()
+                                 else _write_script_file(home_script, content))
+    boot_dir = h / ".termux" / "boot"
+    boot_script = boot_dir / TERMUX_BOOT_SCRIPT_NAME
+    boot_changed, boot_detail = False, "no-boot-dir"
+    if boot_dir.is_dir():
+        boot_changed, boot_detail = _write_script_file(boot_script, content)
+    if home_changed or boot_changed:
+        print(f"[안정성] 부팅 스크립트 배치 ({home_script}"
+              + (f", {boot_script}" if boot_changed else "") + ")")
+    return {
+        "home_script_path": str(home_script),
+        "home_script_ready": _script_ready(home_script),
+        "home_script_detail": home_detail,
+        "boot_script_path": str(boot_script),
+        "boot_script_ready": _script_ready(boot_script),
+        "boot_script_detail": boot_detail,
+        "termux_boot_installed": bool(boot_dir.is_dir() and _script_ready(boot_script)),
+    }
+
+
+def ensure_stability_artifacts(panel_dir=None, home=None) -> dict:
+    """v45: 기동 때 supervisor.sh · 부팅 스크립트를 최신으로 맞춘다 (내용이 같으면 아무것도 안 씀)."""
+    sup = ensure_supervisor_script(panel_dir)
+    boot = ensure_boot_scripts(panel_dir, home)
+    with _stability_state_lock:
+        _stability_state["supervisor"] = sup
+        _stability_state["boot"] = boot
+    return {"supervisor": sup, "boot": boot}
+
+
+# ---- v45: 배터리 온도 가벼운 경고 (termux-battery-status 가 있을 때만)
+
+BATTERY_POLL_SECONDS = 300          # 5분마다 1회 (CPU 거의 0)
+BATTERY_CMD_TIMEOUT = 5
+BATTERY_TEMP_ALERT_C = 40.0
+BATTERY_HOT_STREAK_NEEDED = 2       # 40°C 이상이 2번 연속이면 경고 (순간 튐 방지)
+BATTERY_ALERT_COOLDOWN = 3600.0     # 같은 경고는 1시간에 1번
+BATTERY_BIN_FALLBACK_PATHS = ("/data/data/com.termux/files/usr/bin/termux-battery-status",)
+
+_battery_lock = threading.Lock()
+_battery_state = {
+    "available": None,
+    "temperature_c": None,
+    "percentage": None,
+    "plugged": "",
+    "status": "",
+    "checked_at": "",
+    "hot_streak": 0,
+    "alerts_sent": 0,
+    "last_alert_at": "",
+    "last_alert_mono": 0.0,
+    "error": "",
+}
+
+
+def _find_battery_cmd():
+    """termux-battery-status 실행 파일 경로 (PATH → Termux 기본 경로). 없으면 None."""
+    w = shutil.which("termux-battery-status")
+    if w:
+        return w
+    for p in BATTERY_BIN_FALLBACK_PATHS:
+        if os.path.exists(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _run_battery_status(cmd: str) -> dict:
+    proc = subprocess.run([cmd], capture_output=True, text=True, timeout=BATTERY_CMD_TIMEOUT)
+    if proc.returncode != 0:
+        raise RuntimeError(f"rc={proc.returncode} {(proc.stderr or proc.stdout or '').strip()[:100]}")
+    data = json.loads(proc.stdout or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("battery status not dict")
+    return data
+
+
+def _battery_number(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def battery_status() -> dict:
+    with _battery_lock:
+        st = dict(_battery_state)
+    st.pop("last_alert_mono", None)
+    return st
+
+
+def check_battery_once(runner=None, sender=None, now_mono=None) -> dict:
+    """v45: termux-battery-status 를 1회 실행해 온도를 기록하고, 40°C 이상이 2번 연속이면 1회 경고.
+
+    · 바이너리가 없으면 조용히 available=False 로 두고 끝낸다 (termux-api 없는 환경).
+    · runner 를 주면 그걸 실행한다 (테스트용).
+    """
+    if runner is None:
+        cmd = _find_battery_cmd()
+        if not cmd:
+            with _battery_lock:
+                _battery_state["available"] = False
+                _battery_state["error"] = "termux-battery-status 없음"
+            return battery_status()
+
+        def runner():
+            return _run_battery_status(cmd)
+    try:
+        data = runner()
+    except FileNotFoundError:
+        with _battery_lock:
+            _battery_state["available"] = False
+            _battery_state["error"] = "termux-battery-status 없음"
+        return battery_status()
+    except Exception as exc:  # noqa: BLE001
+        with _battery_lock:
+            _battery_state["error"] = str(exc)[:120]
+        return battery_status()
+
+    if not isinstance(data, dict):
+        with _battery_lock:
+            _battery_state["error"] = "battery status not dict"
+        return battery_status()
+    temp = _battery_number(data.get("temperature"))
+    pct = _battery_number(data.get("percentage"))
+    with _battery_lock:
+        _battery_state["available"] = True
+        _battery_state["temperature_c"] = round(temp, 1) if temp is not None else None
+        _battery_state["percentage"] = int(pct) if pct is not None else None
+        _battery_state["plugged"] = str(data.get("plugged") or "")
+        _battery_state["status"] = str(data.get("status") or "")
+        _battery_state["checked_at"] = _now_kst_iso()
+        _battery_state["error"] = ""
+        if temp is not None and temp >= BATTERY_TEMP_ALERT_C:
+            _battery_state["hot_streak"] = int(_battery_state.get("hot_streak") or 0) + 1
+        else:
+            _battery_state["hot_streak"] = 0
+        hot_streak = _battery_state["hot_streak"]
+        temp_c = _battery_state["temperature_c"]
+        pct_val = _battery_state["percentage"]
+
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    if hot_streak >= BATTERY_HOT_STREAK_NEEDED:
+        with _battery_lock:
+            last = float(_battery_state.get("last_alert_mono") or 0.0)
+            can_alert = last <= 0 or (now - last) >= BATTERY_ALERT_COOLDOWN
+        if can_alert:
+            text = f"🌡️ 공기계 배터리 온도 주의: {temp_c}°C (충전: {pct_val}%)"
+            if _send_agent_text(text, sender=sender):
+                with _battery_lock:
+                    _battery_state["alerts_sent"] = int(_battery_state.get("alerts_sent") or 0) + 1
+                    _battery_state["last_alert_mono"] = now
+                    _battery_state["last_alert_at"] = _now_kst_iso()
+    return battery_status()
+
+
+def battery_watch_loop() -> None:
+    """v45: 5분마다 termux-battery-status 로 배터리 온도를 읽는 가벼운 감시 스레드."""
+    time.sleep(30)  # 기동 직후 다른 초기화가 끝난 뒤 첫 확인
+    while True:
+        try:
+            check_battery_once()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[배터리] 확인 오류: {exc}")
+        time.sleep(BATTERY_POLL_SECONDS)
+
+
+def start_battery_watcher() -> None:
+    if os.environ.get("SEONSIM_BATTERY_WATCH", "1") == "0":
+        print("[배터리] 온도 감시 꺼짐 (SEONSIM_BATTERY_WATCH=0)")
+        return
+    cmd = _find_battery_cmd()
+    if not cmd:
+        with _battery_lock:
+            _battery_state["available"] = False
+            _battery_state["error"] = "termux-battery-status 없음"
+        print("[배터리] termux-battery-status 없음 — 온도 경고 건너뜀")
+        return
+    print(f"[배터리] 온도 감시 시작 · {BATTERY_POLL_SECONDS}초마다 · {cmd}")
+    threading.Thread(target=battery_watch_loop, daemon=True, name="seonsim-battery").start()
+
+
+def _send_agent_text(text: str, sender=None) -> bool:
+    """#에이전트 웹훅으로 짧은 알림 1건. sender(webhook, payload) 를 주면 그걸로 보낸다 (테스트용)."""
+    if sender is not None:
+        try:
+            sender(get_agent_webhook(), {"allowed_mentions": {"parse": []}, "content": text})
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+    return _send_agent_alert(text)
+
+
+# ---- v45: /health 반죽음(deadlock) 자가 점검
+
+HEALTH_PROBE_INTERVAL_SEC = 60
+HEALTH_PROBE_TIMEOUT_SEC = 5
+HEALTH_PROBE_MAX_FAILURES = 3
+HEALTH_ALERT_COOLDOWN_SEC = 3600.0
+
+_health_lock = threading.Lock()
+_health_state = {
+    "consecutive_failures": 0,
+    "supervised": False,
+    "last_ok_at": "",
+    "last_fail_at": "",
+    "last_probe_at": "",
+    "alerts_sent": 0,
+    "last_alert_mono": 0.0,
+    "exit_requested": 0,
+}
+
+
+def _probe_health(port=None, timeout=HEALTH_PROBE_TIMEOUT_SEC) -> bool:
+    """http://127.0.0.1:<PORT>/health 를 아주 가볍게 1번 찔러 본다."""
+    url = f"http://127.0.0.1:{int(port or PORT)}/health"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "pocheon-health-probe/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if int(getattr(resp, "status", 0) or 0) != 200:
+                return False
+            data = json.loads(resp.read(4096).decode("utf-8", "replace"))
+            return isinstance(data, dict) and bool(data.get("ok"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def health_probe_status() -> dict:
+    return {
+        "consecutive_failures": int(_health_state.get("consecutive_failures") or 0),
+        "supervised": os.environ.get("POCHEON_SUPERVISED") == "1",
+        "last_ok_at": _health_state.get("last_ok_at", ""),
+        "last_fail_at": _health_state.get("last_fail_at", ""),
+        "last_probe_at": _health_state.get("last_probe_at", ""),
+        "alerts_sent": int(_health_state.get("alerts_sent") or 0),
+        "exit_requested": int(_health_state.get("exit_requested") or 0),
+    }
+
+
+def health_probe_once(probe=None, sender=None, now_mono=None, exiter=None) -> dict:
+    """v45: /health 자가 확인 1회.
+
+    · 3번 연속 실패하면 #에이전트 경고 (1시간 쿨다운).
+    · supervisor.sh 아래(POCHEON_SUPERVISED=1)일 때만 os._exit(2) 로 스스로 끝나 재시작을 부탁한다.
+      감독 없이 돌고 있으면 절대 종료하지 않는다 (서버가 영영 죽는다).
+    """
+    ok = bool((probe or _probe_health)())
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    supervised = os.environ.get("POCHEON_SUPERVISED") == "1"
+    alert_text = ""
+    should_exit = False
+    with _health_lock:
+        _health_state["supervised"] = supervised
+        _health_state["last_probe_at"] = _now_kst_iso()
+        if ok:
+            _health_state["consecutive_failures"] = 0
+            _health_state["last_ok_at"] = _now_kst_iso()
+        else:
+            _health_state["consecutive_failures"] = int(_health_state.get("consecutive_failures") or 0) + 1
+            _health_state["last_fail_at"] = _now_kst_iso()
+            fails = _health_state["consecutive_failures"]
+            if fails >= HEALTH_PROBE_MAX_FAILURES:
+                last = float(_health_state.get("last_alert_mono") or 0.0)
+                if last <= 0 or (now - last) >= HEALTH_ALERT_COOLDOWN_SEC:
+                    tail = ("감독 루프가 자동으로 다시 켭니다" if supervised
+                            else "감독(supervisor.sh) 없이 실행 중이라 종료하지 않았어요")
+                    alert_text = f"⚠️ 공기계 리모컨 응답 없음 — /health {fails}번 연속 실패 · {tail}"
+                    _health_state["last_alert_mono"] = now
+                if supervised:
+                    should_exit = True
+    if alert_text and _send_agent_text(alert_text, sender=sender):
+        with _health_lock:
+            _health_state["alerts_sent"] = int(_health_state.get("alerts_sent") or 0) + 1
+    if should_exit:
+        with _health_lock:
+            _health_state["exit_requested"] = int(_health_state.get("exit_requested") or 0) + 1
+        print("[health] /health 3회 연속 실패 + 감독 중 → os._exit(2) 로 재시작 요청", flush=True)
+        (exiter or os._exit)(2)
+    return health_probe_status()
+
+
+def health_probe_loop() -> None:
+    time.sleep(HEALTH_PROBE_INTERVAL_SEC)
+    while True:
+        try:
+            health_probe_once()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[health] 자가 점검 오류: {exc}")
+        time.sleep(HEALTH_PROBE_INTERVAL_SEC)
+
+
+def start_health_probe() -> None:
+    if os.environ.get("SEONSIM_HEALTH_PROBE", "1") == "0":
+        print("[health] 자가 점검 꺼짐 (SEONSIM_HEALTH_PROBE=0)")
+        return
+    sup = "예" if os.environ.get("POCHEON_SUPERVISED") == "1" else "아니오"
+    print(f"[health] 자가 점검 시작 · {HEALTH_PROBE_INTERVAL_SEC}초마다 http://127.0.0.1:{PORT}/health · 감독 중: {sup}")
+    threading.Thread(target=health_probe_loop, daemon=True, name="seonsim-health").start()
+
+
+# ---- v45: 고아/멈춘 ffmpeg · yt-dlp 정리 (재생 중은 절대 건드리지 않는다)
+
+ORPHAN_YTDLP_MAX_AGE_SEC = 600          # yt-dlp 10분 넘게 붙잡고 있으면 멈춘 것
+ORPHAN_FFMPEG_MAX_AGE_SEC = 4 * 3600    # ffmpeg 4시간 넘게 살아 있으면 비정상
+ORPHAN_REAP_INTERVAL_SEC = 12 * 60      # 12분마다 점검
+ORPHAN_ALERT_MIN_COUNT = 3              # 한 번에 3개 넘게 치웠을 때만 #에이전트 알림
+ORPHAN_ALERT_COOLDOWN_SEC = 6 * 3600.0
+
+
+def _read_proc_stat(proc_root, pid):
+    """(ppid, starttime_ticks) — /proc/<pid>/stat 의 'pid (comm) state ppid ...' 형식."""
+    try:
+        raw = Path(proc_root, str(pid), "stat").read_text(encoding="utf-8", errors="replace")
+        rp = raw.rfind(")")
+        if rp < 0:
+            return None, None
+        rest = raw[rp + 2:].split()
+        ppid = int(rest[1])
+        start_ticks = int(rest[19]) if len(rest) > 19 else None
+        return ppid, start_ticks
+    except (OSError, ValueError, IndexError):
+        return None, None
+
+
+def _proc_btime(proc_root="/proc"):
+    try:
+        text = Path(proc_root, "stat").read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if line.startswith("btime "):
+                return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _proc_elapsed_sec(proc_root, pid, start_ticks, now, btime=None):
+    """프로세스가 살아온 시간(초). starttime + 부팅시각 우선, 안 되면 /proc/<pid> 폴더 mtime."""
+    try:
+        hz = float(os.sysconf("SC_CLK_TCK"))
+    except (ValueError, OSError, AttributeError):
+        hz = 100.0
+    if start_ticks is not None and btime is not None and hz > 0:
+        elapsed = now - (btime + start_ticks / hz)
+        if elapsed >= 0:
+            return elapsed
+    try:
+        return max(0.0, now - os.path.getmtime(Path(proc_root, str(pid))))
+    except OSError:
+        return None
+
+
+def scan_youtube_processes(proc_root="/proc", now=None, self_pid=None):
+    """ffmpeg · yt-dlp 프로세스 목록 — [{pid, kind, name, ppid, elapsed_sec, cmdline}].
+
+    /proc 를 못 읽거나 항목이 사라졌으면 조용히 건너뛴다 (Termux /proc 권한 안전).
+    """
+    now = time.time() if now is None else float(now)
+    self_pid = os.getpid() if self_pid is None else int(self_pid)
+    btime = _proc_btime(proc_root)
+    out = []
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return out
+    for d in entries:
+        if not d.isdigit():
+            continue
+        pid = int(d)
+        if pid == self_pid or pid <= 1:
+            continue
+        pdir = Path(proc_root, d)
+        try:
+            raw = (pdir / "cmdline").read_bytes()
+            args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        except OSError:
+            continue
+        try:
+            comm = (pdir / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            comm = ""
+        if not comm and not args:
+            continue
+        joined = " ".join(args)
+        low_comm = comm.lower()
+        low_args = [os.path.basename(a).lower() for a in args[:3]]
+        kind = ""
+        if "ffmpeg" in low_comm or any("ffmpeg" in a for a in low_args):
+            kind = "ffmpeg"
+        elif ("yt-dlp" in low_comm or "yt-dlp" in joined.lower() or "yt_dlp" in low_comm
+              or any("yt_dlp" in a or "yt-dlp" in a for a in low_args)):
+            kind = "yt-dlp"
+        if not kind:
+            continue
+        ppid, start_ticks = _read_proc_stat(proc_root, pid)
+        elapsed = _proc_elapsed_sec(proc_root, pid, start_ticks, now, btime)
+        out.append({
+            "pid": pid,
+            "kind": kind,
+            "name": comm or (args[0] if args else ""),
+            "ppid": ppid,
+            "elapsed_sec": round(elapsed, 1) if elapsed is not None else None,
+            "cmdline": joined[:300],
+        })
+    return out
+
+
+def select_orphan_targets(procs, now=None):
+    """정리해도 안전한 ffmpeg · yt-dlp 만 고른다.
+
+    · 부모가 죽어 ppid==1 (고아) → 재생 중일 수 없으니 정리
+    · yt-dlp 가 10분 넘게, ffmpeg 가 4시간 넘게 붙잡고 있으면 → 비정상(멈춤)으로 보고 정리
+    · 그 밖(음악봇 자식으로 재생 중인 ffmpeg 등)은 절대 건드리지 않는다.
+    """
+    targets = []
+    for p in procs or []:
+        kind = p.get("kind")
+        if kind not in ("ffmpeg", "yt-dlp"):
+            continue
+        ppid = p.get("ppid")
+        elapsed = p.get("elapsed_sec")
+        reason = ""
+        if ppid == 1:
+            reason = "orphan(ppid=1)"
+        elif kind == "yt-dlp" and elapsed is not None and elapsed > ORPHAN_YTDLP_MAX_AGE_SEC:
+            reason = f"stuck yt-dlp {int(elapsed)}s"
+        elif kind == "ffmpeg" and elapsed is not None and elapsed > ORPHAN_FFMPEG_MAX_AGE_SEC:
+            reason = f"stuck ffmpeg {int(elapsed)}s"
+        if reason:
+            t = dict(p)
+            t["reason"] = reason
+            targets.append(t)
+    return targets
+
+
+def _terminate_pid(pid, killer=None) -> bool:
+    pid = int(pid)
+    if killer is not None:
+        try:
+            killer(pid)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+    if pid <= 1 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    for _ in range(15):
+        time.sleep(0.1)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            break
+    try:
+        os.kill(pid, signal.SIGKILL)
+        return True
+    except OSError:
+        return False
+
+
+def reap_orphan_processes(procs=None, killer=None, now=None, proc_root="/proc", sender=None) -> dict:
+    """v45: 고아·장시간 멈춘 ffmpeg/yt-dlp 프로세스를 안전하게 정리한다."""
+    now_ts = time.time() if now is None else float(now)
+    if procs is None:
+        procs = scan_youtube_processes(proc_root=proc_root, now=now_ts)
+    targets = select_orphan_targets(procs, now=now_ts)
+    reaped, failed = [], []
+    for t in targets:
+        if _terminate_pid(t["pid"], killer=killer):
+            reaped.append(t)
+        else:
+            failed.append(t)
+    with _stability_state_lock:
+        rs = _stability_state["orphan_reaper"]
+        rs["last_run_ts"] = now_ts
+        rs["last_run_at"] = _now_kst_iso()
+        rs["last_count"] = len(reaped)
+        rs["reaped_total"] = int(rs.get("reaped_total") or 0) + len(reaped)
+        if reaped:
+            rs["last_reaped"] = [
+                {"pid": t["pid"], "kind": t["kind"], "reason": t["reason"],
+                 "elapsed_sec": t.get("elapsed_sec")} for t in reaped]
+    for t in reaped:
+        print(f"[안정성] {t['kind']} pid={t['pid']} 정리 ({t['reason']})")
+    if len(reaped) >= ORPHAN_ALERT_MIN_COUNT:
+        last = float(_stability_state["orphan_reaper"].get("last_notify_mono") or 0.0)
+        now_mono = time.monotonic()
+        if last <= 0 or (now_mono - last) >= ORPHAN_ALERT_COOLDOWN_SEC:
+            kinds = ", ".join(sorted({t["kind"] for t in reaped}))
+            txt = f"🧹 공기계 고아 프로세스 {len(reaped)}개 정리 ({kinds})"
+            if _send_agent_text(txt, sender=sender):
+                _stability_state["orphan_reaper"]["last_notify_mono"] = now_mono
+    return {"checked": len(procs), "reaped": len(reaped), "failed": len(failed),
+            "targets": [{"pid": t["pid"], "kind": t["kind"], "reason": t["reason"]} for t in reaped]}
+
+
+# ---- v45: 임시 음원 찌꺼기 파일 자동 청소
+
+TEMP_CLEANUP_AGE_SEC = 6 * 3600     # 최근 6시간 안에 만진 파일은 절대 건드리지 않는다
+TEMP_BOT_PREFIXES = ("seonsim_", "pocheon_", "music_", "ytdl", "ffmpeg_")
+TEMP_NEVER_EXTS = (".json", ".py", ".pyc", ".txt", ".sh", ".log", ".pid", ".flag",
+                   ".db", ".md", ".html", ".png", ".jpg", ".jpeg", ".webp", ".lock")
+TEMP_ARTIFACT_SUFFIXES = (".part", ".ytdl")
+TEMP_ARTIFACT_MARKERS = (".part-frag", ".temp.")
+TEMP_AUDIO_EXTS = (".webm", ".m4a", ".mp3", ".opus", ".ogg", ".wav")
+
+
+def _is_temp_cleanup_candidate(name: str, mtime: float, now: float, *, allow_audio: bool) -> bool:
+    """지워도 안전한 임시 음원 찌꺼기인지 판단한다 (이름 규칙 + 마지막 수정 6시간 이상 경과)."""
+    lname = str(name or "").lower()
+    if not lname or lname.startswith("."):
+        return False
+    if any(lname.endswith(ext) for ext in TEMP_NEVER_EXTS):
+        return False
+    if (now - float(mtime)) < TEMP_CLEANUP_AGE_SEC:
+        return False  # 최근에 만진 파일 = 다운로드·재생 중일 수 있으니 절대 건드리지 않는다
+    if any(lname.endswith(s) for s in TEMP_ARTIFACT_SUFFIXES):
+        return True
+    if any(m in lname for m in TEMP_ARTIFACT_MARKERS):
+        return True
+    if allow_audio and lname.endswith(TEMP_AUDIO_EXTS):
+        return True
+    return False
+
+
+def cleanup_temp_artifacts(now=None, panel_dir=None, temp_dir=None) -> dict:
+    """v45: 임시 음원 찌꺼기 파일을 안전하게 정리한다.
+
+    · BASE_DIR: 이름이 *.part · *.ytdl · *.part-Frag* · *.temp.* 인 것만 (json·py·txt·sh·오디오는 보존)
+    · BASE_DIR/music_cache · BASE_DIR/downloads · <tmp>/seonsim_music_cache: 오디오 확장자도 포함
+    · <tmp> 바로 아래: 이름이 봇 접두사(seonsim_ · pocheon_ · music_ · ytdl · ffmpeg_)인 파일만
+    · 최근 6시간 안에 수정된 파일은 절대 지우지 않는다 (다운로드·재생 중 보호)
+    """
+    now_ts = time.time() if now is None else float(now)
+    base = Path(panel_dir) if panel_dir is not None else BASE_DIR
+    tdir = Path(temp_dir) if temp_dir is not None else Path(tempfile.gettempdir())
+    removed, freed, errors = [], 0, 0
+
+    def sweep(dir_path: Path, *, allow_audio: bool, prefix_only: bool = False) -> None:
+        nonlocal freed, errors
+        try:
+            with os.scandir(dir_path) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for ent in entries:
+            try:
+                if not ent.is_file(follow_symlinks=False):
+                    continue
+                name = ent.name
+                if prefix_only and not name.startswith(TEMP_BOT_PREFIXES):
+                    continue
+                st = ent.stat(follow_symlinks=False)
+                if not _is_temp_cleanup_candidate(name, st.st_mtime, now_ts, allow_audio=allow_audio):
+                    continue
+                size = int(st.st_size or 0)
+                os.remove(ent.path)
+                removed.append(name)
+                freed += size
+            except OSError:
+                errors += 1
+
+    sweep(base, allow_audio=False)
+    for sub in ("music_cache", "downloads"):
+        sweep(base / sub, allow_audio=True)
+    if str(tdir) not in ("/", str(Path.home())) and tdir.is_dir():
+        sweep(tdir / "seonsim_music_cache", allow_audio=True)
+        sweep(tdir, allow_audio=True, prefix_only=True)
+    return {"files_removed": len(removed), "bytes_freed": int(freed), "errors": int(errors),
+            "removed": removed[:30], "at": _now_kst_iso()}
+
+
+def run_temp_cleanup(now=None, panel_dir=None, temp_dir=None) -> dict:
+    """v45: 임시 찌꺼기 정리 1회 실행 + stability 상태에 기록."""
+    ts = time.time() if now is None else float(now)
+    res = cleanup_temp_artifacts(now=ts, panel_dir=panel_dir, temp_dir=temp_dir)
+    now_kst = datetime.fromtimestamp(ts, check.KST)
+    with _stability_state_lock:
+        _stability_state["temp_cleanup"] = {
+            "at": res["at"],
+            "files_removed": res["files_removed"],
+            "bytes_freed": res["bytes_freed"],
+            "last_day_kst": now_kst.strftime("%Y-%m-%d"),
+            "removed": res["removed"],
+        }
+    if res["files_removed"]:
+        print(f"[안정성] 임시 찌꺼기 {res['files_removed']}개 정리 ({res['bytes_freed']} bytes)")
+    return res
+
+
+# ---- v45: 주 1회 일요일 새벽 클린 리프레시 (04:20~04:50 KST, 재생 중 아니면)
+
+WEEKLY_REFRESH_WINDOW_START = (4, 20)   # 일요일 KST 04:20
+WEEKLY_REFRESH_WINDOW_END = (4, 50)     # 일요일 KST 04:50 전까지
+
+
+def weekly_refresh_week_key(now_kst: datetime) -> str:
+    """ISO 주 키 — 예: '2027-W01'. 한 주에 한 번만 리프레시 하도록 기록한다."""
+    iso = now_kst.isocalendar()
+    year = int(getattr(iso, "year", iso[0]))
+    week = int(getattr(iso, "week", iso[1]))
+    return f"{year}-W{week:02d}"
+
+
+def in_weekly_refresh_window(now_kst: datetime) -> bool:
+    t = _as_kst(now_kst)
+    if t.weekday() != 6:  # Sunday
+        return False
+    hm = (t.hour, t.minute)
+    return WEEKLY_REFRESH_WINDOW_START <= hm < WEEKLY_REFRESH_WINDOW_END
+
+
+def is_music_active(proc_root="/proc", now=None) -> bool:
+    """음악이 실제로 재생/다운로드 중인지 — 고아가 아닌 ffmpeg · yt-dlp 프로세스가 살아 있으면 True."""
+    for p in scan_youtube_processes(proc_root=proc_root, now=now):
+        if p.get("ppid") != 1:
+            return True
+    return False
+
+
+def _set_panel_state_key(key: str, value) -> None:
+    """panel_state.json 의 다른 필드는 보존하고 key 하나만 갱신."""
+    with _state_lock:
+        data = _load_panel_state()
+        data[key] = value
+        STATE_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _restart_proc_clean(key: str) -> tuple[bool, str]:
+    """v45: 유지 희망(want_*)을 건드리지 않고 프로세스만 깔끔히 껐다 켠다."""
+    p = _procs.get(key)
+    if p is not None and p.poll() is None:
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            p.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                p.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
+        _procs[key] = None
+    ok, msg = start_proc(key)
+    if ok:
+        _watchdog_state["restarts"][key] = int(_watchdog_state["restarts"].get(key) or 0) + 1
+        _watchdog_state["last_restart_kst"][key] = _now_kst_iso()
+        _watchdog_state["started_at"][key] = time.monotonic()
+    return ok, msg
+
+
+def weekly_refresh_tick(now=None, playing_checker=None, restart_fn=None, sender=None) -> dict:
+    """v45: 일요일 04:20~04:50 KST, 한 주에 1번만, 음악 재생 중이 아닐 때 bot · rsi 를 깔끔히 재시작.
+
+    · 음악이 재생 중이면 이번 창은 깔끔히 건너뛴다 (다음 주에 다시).
+    · 사용자가 꺼 둔 프로세스(want_* False)는 켜지 않는다.
+    · 완료되면 #에이전트 웹훅으로 한 줄 알린다.
+    """
+    now_kst = _as_kst(now) if now is not None else _as_kst()
+    if not in_weekly_refresh_window(now_kst):
+        return {"action": "outside_window"}
+    week_key = weekly_refresh_week_key(now_kst)
+    state = _load_panel_state()
+    if str(state.get("last_weekly_refresh_week") or "") == week_key:
+        return {"action": "already_done", "week": week_key}
+    checker = playing_checker or is_music_active
+    try:
+        playing = bool(checker())
+    except Exception:  # noqa: BLE001 — 확인 실패 시 안전하게 건너뛴다
+        playing = True
+    if playing:
+        with _stability_state_lock:
+            _stability_state["weekly_refresh"]["last_skipped_at"] = now_kst.strftime("%Y-%m-%d %H:%M KST")
+            _stability_state["weekly_refresh"]["last_skipped_reason"] = "playing"
+        print("[주간리프레시] 음악 재생 중 — 이번 일요일 창은 건너뜁니다")
+        return {"action": "skipped_playing", "week": week_key}
+    fn = restart_fn or _restart_proc_clean
+    results = {}
+    for key in ("bot", "rsi"):
+        if not get_want(key):
+            results[key] = "off"
+            continue
+        try:
+            ok, msg = fn(key)
+        except Exception as exc:  # noqa: BLE001
+            ok, msg = False, str(exc)[:120]
+        results[key] = "ok" if ok else f"fail:{msg}"
+    if not any(v == "ok" for v in results.values()):
+        return {"action": "failed", "week": week_key, "results": results}
+    try:
+        _set_panel_state_key("last_weekly_refresh_week", week_key)
+        _set_panel_state_key("last_weekly_refresh_at", now_kst.strftime("%Y-%m-%d %H:%M KST"))
+    except OSError:
+        pass
+    with _stability_state_lock:
+        _stability_state["weekly_refresh"]["last_result"] = ", ".join(f"{k}:{v}" for k, v in results.items())
+    text = "🧹 주간 새벽 리프레시 완료 (bot/rsi 메모리 초기화)"
+    _send_agent_text(text, sender=sender)
+    print(f"[주간리프레시] 완료 {week_key} {results}")
+    return {"action": "done", "week": week_key, "results": results}
+
+
+def weekly_refresh_status() -> dict:
+    state = _load_panel_state()
+    with _stability_state_lock:
+        info = dict(_stability_state.get("weekly_refresh") or {})
+    return {
+        "last_week": str(state.get("last_weekly_refresh_week") or ""),
+        "last_at": str(state.get("last_weekly_refresh_at") or ""),
+        "last_result": info.get("last_result", ""),
+        "last_skipped_at": info.get("last_skipped_at", ""),
+        "last_skipped_reason": info.get("last_skipped_reason", ""),
+        "window": "Sun 04:20-04:50 KST",
+    }
+
+
+# ---- v45: 주기 안정성 점검 (30초마다 깨어 시각이 된 일만 실행)
+
+STABILITY_TICK_SECONDS = 30
+
+
+def stability_tick(now=None) -> dict:
+    """v45: 주기 안정성 점검 1회 — 시각이 된 일만 아주 가볍게 실행한다."""
+    now_kst = _as_kst(now) if now is not None else _as_kst()
+    ts = now_kst.timestamp()
+    out = {}
+    with _stability_state_lock:
+        last_reap = float((_stability_state.get("orphan_reaper") or {}).get("last_run_ts") or 0.0)
+    if ts - last_reap >= ORPHAN_REAP_INTERVAL_SEC:
+        out["reap"] = reap_orphan_processes(now=ts)
+    today = now_kst.strftime("%Y-%m-%d")
+    with _stability_state_lock:
+        last_day = str((_stability_state.get("temp_cleanup") or {}).get("last_day_kst") or "")
+    if last_day != today:
+        out["temp_cleanup"] = run_temp_cleanup(now=ts)
+    out["weekly"] = weekly_refresh_tick(now_kst)
+    return out
+
+
+def stability_loop() -> None:
+    time.sleep(5)
+    while True:
+        try:
+            stability_tick()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[안정성] 점검 오류: {exc}")
+        time.sleep(STABILITY_TICK_SECONDS)
+
+
+def start_stability_loop() -> None:
+    if os.environ.get("SEONSIM_STABILITY_LOOP", "1") == "0":
+        print("[안정성] 주기 점검 꺼짐 (SEONSIM_STABILITY_LOOP=0)")
+        return
+    print(f"[안정성] 주기 점검 시작 · {STABILITY_TICK_SECONDS}초마다 "
+          f"(고아 정리 {ORPHAN_REAP_INTERVAL_SEC // 60}분 · 임시 정리 하루 1회 · 일요일 04:20~04:50 주간 리프레시)")
+    threading.Thread(target=stability_loop, daemon=True, name="seonsim-stability").start()
+
+
+def _read_circuit_breaker_file() -> dict:
+    """v45: rsi_loop 이 남기는 circuit_breaker.json (작은 파일) → dict. 없거나 깨졌으면 {}."""
+    try:
+        if CIRCUIT_BREAKER_FILE.exists():
+            data = json.loads(CIRCUIT_BREAKER_FILE.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(data, dict) and data:
+                return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def stability_status(rsi_latest: dict | None = None) -> dict:
+    """GET /status 의 v45 stability 요약 — 전부 가벼운 메모리·파일 stat 조회."""
+    file_cb = _read_circuit_breaker_file()
+    if isinstance(rsi_latest, dict):
+        # rsi_latest 의 circuit_breaker 가 더 최신이면 그것을 쓴다
+        cb_in_latest = rsi_latest.get("circuit_breaker") or {}
+        if cb_in_latest and str(cb_in_latest.get("updated_at") or "") >= str(file_cb.get("updated_at") or ""):
+            file_cb = cb_in_latest
+    with _stability_state_lock:
+        sup_path = str((_stability_state.get("supervisor") or {}).get("path")
+                       or (BASE_DIR / SUPERVISOR_SCRIPT_NAME))
+        home_script = str((_stability_state.get("boot") or {}).get("home_script_path")
+                          or (Path.home() / BOOT_SCRIPT_NAME))
+        boot_script = str((_stability_state.get("boot") or {}).get("boot_script_path")
+                          or (Path.home() / ".termux" / "boot" / TERMUX_BOOT_SCRIPT_NAME))
+        reaper = dict(_stability_state.get("orphan_reaper") or {})
+        temp = dict(_stability_state.get("temp_cleanup") or {})
+    boot_dir = Path(boot_script).parent
+    yahoo_cb = file_cb
+    if not yahoo_cb:
+        fn = getattr(check, "yahoo_circuit_status", None)
+        if callable(fn):
+            try:
+                yahoo_cb = fn()
+            except Exception:  # noqa: BLE001
+                yahoo_cb = {}
+    blog_cb = blog_rank_breaker_status()
+    reaper.pop("last_notify_mono", None)
+    reaper.pop("last_run_ts", None)
+    temp.pop("last_day_kst", None)
+    _owned = getattr(check, "pid_lock_owned", None)
+    _held = getattr(check, "pid_lock_held", None)
+    pid_locks = {
+        "bot_panel": bool(_owned("bot_panel")) if callable(_owned) else False,
+        "music_bot": bool(_held("music_bot", BASE_DIR)) if callable(_held) else False,
+        "rsi_loop": bool(_held("rsi_loop", BASE_DIR)) if callable(_held) else False,
+    }
+    return {
+        "pid_lock_active": pid_locks["bot_panel"],
+        "pid_locks": pid_locks,
+        "supervisor_script_ready": _script_ready(sup_path),
+        "supervisor_script_path": sup_path,
+        "boot_script_ready": _script_ready(home_script),
+        "boot_script_path": home_script,
+        "termux_boot_installed": bool(boot_dir.is_dir() and _script_ready(boot_script)),
+        "termux_boot_dir": str(boot_dir),
+        "termux_boot_script_ready": _script_ready(boot_script),
+        "battery": battery_status(),
+        "circuit_breakers": {"yahoo": yahoo_cb, "blog_rank": blog_cb},
+        "blog_rank_breaker": blog_cb,
+        "orphan_reaper": reaper,
+        "last_temp_cleanup": temp,
+        "last_weekly_refresh": weekly_refresh_status(),
+        "health_probe": health_probe_status(),
+    }
+
+
 if __name__ == "__main__":
+    # v45: PID 락 — 이미 다른 bot_panel 이 돌고 있으면 깔끔히 종료(exit 0 — 크래시 아님)
+    _pid_ok, _panel_lock_fp = check.acquire_pid_lock("bot_panel", BASE_DIR)
+    if not _pid_ok:
+        print("[잠금] bot_panel 이 이미 다른 곳에서 실행 중 — 중복 실행을 종료합니다 (exit 0)")
+        sys.exit(0)
     ensure_blog_default()
     ensure_reels_default()
+    ensure_stability_artifacts()   # v45: supervisor.sh · Termux:Boot 부팅 스크립트 배치
     acquire_termux_wakelock()
     _restore_state()
+    try:
+        run_temp_cleanup()         # v45: 기동 시 임시 음원 찌꺼기 1회 정리
+    except Exception as exc:  # noqa: BLE001
+        print(f"[안정성] 기동 임시 정리 오류: {exc}")
     print(f"[리모컨] http://localhost:{PORT} 에서 실행 중! (와이파이: http://{get_lan_ip()}:{PORT})")
     start_update_watcher()
     start_blog_watcher()
     start_blog_rank_watcher()
     start_watchdog()
+    start_battery_watcher()        # v45: 배터리 온도 가벼운 경고 (termux-battery-status 있을 때만)
+    start_health_probe()           # v45: /health 반죽음 자가 점검 (감독 중일 때만 재시작)
+    start_stability_loop()         # v45: 고아 프로세스 · 임시 정리 · 주간 리프레시
     PanelServer(("0.0.0.0", PORT), Handler).serve_forever()

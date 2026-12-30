@@ -26,6 +26,10 @@
 
 import argparse
 import http.client
+try:
+    import fcntl  # v45: PID 락(fcntl.flock) — Termux·Linux 에서만
+except ImportError:  # pragma: no cover - 윈도우 개발 PC
+    fcntl = None
 import json
 import math
 import os
@@ -93,6 +97,108 @@ def _reset_metrics():
     with _metrics_lock:
         for k in _FETCH_METRICS:
             _FETCH_METRICS[k] = 0
+
+
+# ---------------------------------------------------------------- v45: PID 락 (중복 실행 방지)
+#  fcntl.flock(LOCK_EX | LOCK_NB) — 같은 이름의 프로세스가 이미 돌고 있으면 새 인스턴스는
+#  (False, None) 을 받고 exit 0 으로 깔끔히 끝난다. 락은 OS 가 잡고 있으므로 SIGKILL 로 죽어도
+#  즉시 풀린다(오래된 락 파일 문제 없음). 파일 디스크립터는 PEP 446(CLOEXEC)이라 os.execv·자식으로
+#  상속되지 않는다 — bot_panel 자가 재시작(execv) 때 락이 자동으로 풀려 새 프로세스가 다시 잡는다.
+_PID_LOCK_HANDLES = {}
+
+
+def pid_lock_path(name: str, lock_dir=None) -> Path:
+    root = Path(lock_dir) if lock_dir is not None else Path(__file__).resolve().parent
+    return root / f"{name}.lock"
+
+
+def acquire_pid_lock(name: str, lock_dir=None):
+    """v45: PID 락을 잡는다. 성공 (True, 파일핸들) · 이미 실행 중이면 (False, None)."""
+    if fcntl is None:
+        return True, None
+    path = pid_lock_path(name, lock_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fp = open(path, "a+", encoding="utf-8")
+    except OSError as exc:
+        print(f"[잠금] {path.name} 파일을 열 수 없어 잠금을 건너뜁니다: {exc}")
+        return True, None
+    try:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            fp.close()
+        except OSError:
+            pass
+        return False, None
+    try:
+        fp.seek(0)
+        fp.truncate()
+        fp.write(f"{os.getpid()}\n")
+        fp.flush()
+    except OSError:
+        pass
+    _PID_LOCK_HANDLES[name] = fp
+    return True, fp
+
+
+def release_pid_lock(name: str) -> bool:
+    """같은 이름의 PID 락을 놓는다 (자가 재시작 직전 등)."""
+    fp = _PID_LOCK_HANDLES.pop(name, None)
+    if fp is None:
+        return False
+    if fcntl is not None:
+        try:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+    try:
+        fp.close()
+    except OSError:
+        pass
+    return True
+
+
+def pid_lock_owned(name: str) -> bool:
+    """이 프로세스가 그 이름의 PID 락을 잡고 있는지."""
+    return name in _PID_LOCK_HANDLES
+
+
+def pid_lock_held(name: str, lock_dir=None) -> bool:
+    """다른 프로세스가 그 이름의 PID 락을 잡고 있는지 (잠깐 확인만 하고 바로 놓는다)."""
+    if fcntl is None:
+        return False
+    path = pid_lock_path(name, lock_dir)
+    if not path.exists():
+        return False
+    try:
+        fp = open(path, "a+", encoding="utf-8")
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        try:
+            fp.close()
+        except OSError:
+            pass
+
+
+def read_pid_lock_pid(name: str, lock_dir=None) -> int:
+    """락 파일에 적힌 PID (없거나 깨졌으면 0). 락을 잡고 있는지는 pid_lock_held 로 확인한다."""
+    try:
+        raw = pid_lock_path(name, lock_dir).read_text(encoding="utf-8", errors="replace").strip()
+        return int(raw.splitlines()[0].strip())
+    except (OSError, ValueError, IndexError):
+        return 0
 # 봉 캐시 스펙: tf_code → {api_iv: 야후 interval, full_range: 하루 1회 전체 범위, delta_range: 평소 짧은 범위}
 TF_CACHE_SPECS = {
     tf_code: {"api_iv": api_iv, "full_range": rng, "delta_range": DELTA_RANGES.get(tf_code)}
@@ -569,6 +675,244 @@ def update_ma_support_alerts(ma_state, by_sym, recover_ratio=MA_SUPPORT_RECOVER_
     return hits, changed
 
 
+# ---------------------------------------------------------------- v45: 연속 오류 차단기 (Circuit Breaker)
+#
+# 야후 파이낸스가 429/403(요청 제한·차단)을 돌려주거나 같은 종목이 연달아 실패하면
+# 정해진 쉼(5분 → 15분 → 최대 30분) 동안 야후를 아예 부르지 않는다.
+#   · 전역(request-limit) 차단기: 429/403 이 연속 3번 → 열림
+#   · 종목 차단기: 한 종목이 연속 5번 실패 → 열림
+#   · 쉼이 끝나면 확인 요청 1개만 보낸다(반열림): 성공 → 즉시 닫힘, 실패 → 쉼을 한 단계 늘림
+#   · 차단 중에는 기존 차트 캐시·직전 정상 RSI 값을 건드리지 않는다 (호출부가 그대로 유지)
+YAHOO_CB_RATE_LIMIT_THRESHOLD = 3
+YAHOO_CB_SYMBOL_THRESHOLD = 5
+YAHOO_CB_COOLDOWNS = (300.0, 900.0)   # 열림 1단계 5분 · 2단계 15분 · 그 다음은 2배씩(상한 30분)
+YAHOO_CB_MAX_COOLDOWN = 1800.0
+YAHOO_CB_RATE_LIMIT_STATUSES = (429, 403)
+
+
+class YahooHTTPError(ValueError):
+    """야후 차트 API 가 200 이 아닌 HTTP 상태를 돌려줬을 때 (429/403 판별용)."""
+
+    def __init__(self, status):
+        try:
+            self.status = int(status)
+        except (TypeError, ValueError):
+            self.status = 0
+        super().__init__(f"HTTP {self.status}")
+
+
+class CircuitOpenError(ValueError):
+    """차단기가 열려 실제 요청을 보내지 않고 바로 실패를 돌려준다."""
+
+    def __init__(self, retry_after_sec=0.0, reason=""):
+        self.retry_after_sec = max(0.0, float(retry_after_sec or 0.0))
+        self.reason = str(reason or "")
+        super().__init__(
+            f"circuit open ({self.reason or 'cool-off'}) — retry in {int(self.retry_after_sec)}s")
+
+
+class CircuitBreaker:
+    """가벼운 3상태(닫힘 · 열림 · 반열림) 연속 오류 차단기.
+
+    · allow(): 요청을 보내도 되는가. 열림이면 False, 쉼이 끝났으면 확인 요청 1개만 True(반열림).
+    · record_success(): 즉시 닫고 연속 실패·단계 초기화.
+    · record_failure(): 실패 1건 기록. 이번 호출로 차단기가 '열리면' True.
+    · retry_after(): 열려 있는 동안 남은 쉼(초).
+    """
+
+    def __init__(self, name, fail_threshold, cooldowns=YAHOO_CB_COOLDOWNS,
+                 max_cooldown=YAHOO_CB_MAX_COOLDOWN, clock=None):
+        self.name = str(name)
+        self.fail_threshold = max(1, int(fail_threshold))
+        self.cooldowns = tuple(float(c) for c in (cooldowns or (300.0,)))
+        self.max_cooldown = float(max_cooldown)
+        self._clock = clock or time.monotonic
+        self._lock = threading.RLock()
+        self._reset_locked()
+
+    def _reset_locked(self):
+        self.state = "closed"
+        self.failures = 0
+        self.level = 0
+        self.open_until = 0.0
+        self.reason = ""
+        self.probe_in_flight = False
+        self.opened_count = 0
+        self.last_failure_at = 0.0
+        self.last_opened_at = 0.0
+
+    def reset(self):
+        """닫힌 상태로 완전히 초기화 (테스트·수동 복구용)."""
+        with self._lock:
+            self._reset_locked()
+
+    def clock_now(self):
+        return self._clock()
+
+    def _cooldown_for_level(self, level):
+        idx = max(0, int(level) - 1)
+        if idx < len(self.cooldowns):
+            return min(self.cooldowns[idx], self.max_cooldown)
+        c = self.cooldowns[-1] if self.cooldowns else self.max_cooldown
+        for _ in range(idx - len(self.cooldowns) + 1):
+            c *= 2.0
+        return min(c, self.max_cooldown)
+
+    def allow(self, now=None):
+        """요청을 보내도 되는가. 쉼이 끝났으면 확인 요청 1개만 통과시킨다(반열림)."""
+        t = self._clock() if now is None else now
+        with self._lock:
+            if self.state == "closed":
+                return True
+            if self.state == "open":
+                if t < self.open_until:
+                    return False
+                # 쉼이 끝났다 — 확인 요청 1개만 통과
+                self.state = "half_open"
+                self.probe_in_flight = True
+                return True
+            # half_open: 이미 확인 요청이 나가 있으면 나머지는 거절
+            if self.probe_in_flight:
+                return False
+            self.probe_in_flight = True
+            return True
+
+    def cancel_probe(self):
+        """확인 요청이 실제로 나가지 못했을 때(다른 차단기가 막음 등) 반열림 표시만 푼다."""
+        with self._lock:
+            if self.state == "half_open":
+                self.probe_in_flight = False
+                self.state = "open"
+                self.open_until = 0.0
+
+    def record_success(self):
+        with self._lock:
+            self._reset_locked()
+
+    def record_failure(self, reason="", now=None, count=True):
+        """실패 1건 기록. 이번 호출로 차단기가 열리면 True.
+
+        count=False 는 '연속 실패 수'에는 넣지 않지만, 반열림 확인 요청이 실패하면
+        (count 와 관계없이) 쉼을 한 단계 늘려 다시 연다.
+        """
+        t = self._clock() if now is None else now
+        with self._lock:
+            self.last_failure_at = t
+            if reason:
+                self.reason = str(reason)[:160]
+            if self.state == "open":
+                if count:
+                    self.failures += 1
+                return False
+            if self.state == "half_open":
+                # 확인 요청도 실패 → 쉼을 한 단계 늘려 다시 연다
+                self.probe_in_flight = False
+                self.failures += 1
+                self.level = max(1, self.level) + 1
+                self.state = "open"
+                self.open_until = t + self._cooldown_for_level(self.level)
+                self.opened_count += 1
+                self.last_opened_at = t
+                return True
+            # closed
+            if count:
+                self.failures += 1
+            if self.failures >= self.fail_threshold:
+                self.level = 1
+                self.state = "open"
+                self.open_until = t + self._cooldown_for_level(1)
+                self.opened_count += 1
+                self.last_opened_at = t
+                return True
+            return False
+
+    def needs_probe(self, now=None):
+        """쉼이 끝나 확인 요청을 기다리는 상태인지 (열렸던 적이 있고 쉼 시간이 지남)."""
+        t = self._clock() if now is None else now
+        with self._lock:
+            return self.state == "open" and self.level > 0 and t >= self.open_until
+
+    def retry_after(self, now=None):
+        t = self._clock() if now is None else now
+        with self._lock:
+            if self.state == "open" and self.open_until > t:
+                return self.open_until - t
+            return 0.0
+
+    def snapshot(self, now=None):
+        t = self._clock() if now is None else now
+        with self._lock:
+            if self.state == "open":
+                show = "half_open" if t >= self.open_until else "open"
+                retry = max(0.0, self.open_until - t)
+            elif self.state == "half_open":
+                show = "half_open"
+                retry = 0.0
+            else:
+                show = "closed"
+                retry = 0.0
+            return {
+                "state": show,
+                "open": show != "closed",
+                "failures": int(self.failures),
+                "retry_after_sec": int(math.ceil(retry)),
+                "reason": self.reason,
+                "threshold": self.fail_threshold,
+                "level": int(self.level),
+                "opened_count": int(self.opened_count),
+            }
+
+
+_YAHOO_GLOBAL_CB = CircuitBreaker("yahoo-rate-limit", YAHOO_CB_RATE_LIMIT_THRESHOLD)
+_yahoo_cb_lock = threading.Lock()
+_yahoo_symbol_cbs = {}
+
+
+def _yahoo_symbol_breaker(symbol):
+    key = str(symbol or "").upper()
+    with _yahoo_cb_lock:
+        cb = _yahoo_symbol_cbs.get(key)
+        if cb is None:
+            cb = CircuitBreaker(f"yahoo:{key}", YAHOO_CB_SYMBOL_THRESHOLD)
+            _yahoo_symbol_cbs[key] = cb
+        return cb
+
+
+def reset_yahoo_circuit_breakers():
+    """전역·종목 차단기를 모두 닫힌 상태로 되돌린다 (테스트·수동 복구용)."""
+    _YAHOO_GLOBAL_CB.reset()
+    with _yahoo_cb_lock:
+        for cb in _yahoo_symbol_cbs.values():
+            cb.reset()
+
+
+def yahoo_circuit_status(now=None):
+    """rsi_latest·/status 에 넣는 가벼운 차단기 요약.
+
+    공통 키: open · failures · retry_after_sec · reason
+    + global(429/403 전역) · symbols(열렸거나 실패가 있는 종목)
+    """
+    g = _YAHOO_GLOBAL_CB.snapshot(now)
+    with _yahoo_cb_lock:
+        items = list(_yahoo_symbol_cbs.items())
+    syms = {}
+    for sym, cb in items:
+        st = cb.snapshot(now)
+        if st["state"] != "closed" or st["failures"] > 0:
+            syms[sym] = st
+    all_items = [g] + list(syms.values())
+    open_items = [st for st in all_items if st["open"]]
+    return {
+        "open": bool(open_items),
+        "state": "open" if open_items else "closed",
+        "failures": max(int(st["failures"]) for st in all_items),
+        "retry_after_sec": max(int(st["retry_after_sec"]) for st in all_items),
+        "reason": next((st["reason"] for st in open_items if st["reason"]), g.get("reason", "")),
+        "global": g,
+        "symbols": syms,
+    }
+
+
 # ---------------------------------------------------------------- Yahoo Finance
 
 # v29: 차트 요청 HTTPS 연결 재사용(keep-alive) — 느린 회선에서 요청마다 연결·TLS 를 새로 맺느라
@@ -591,8 +935,11 @@ def _reset_yahoo_conn():
 def _yahoo_chart_get(path, timeout=15):
     """query1.finance.yahoo.com 차트 API GET — 스레드별 HTTPS 연결을 재사용한다 (v29 keep-alive).
 
+    v45: 전역 429/403 차단기 — 요청 제한이 연달아 오면 쉼 동안 요청 자체를 보내지 않는다.
     반환: (raw_bytes, Content-Encoding 헤더)
     """
+    if not _YAHOO_GLOBAL_CB.allow():
+        raise CircuitOpenError(_YAHOO_GLOBAL_CB.retry_after(), _YAHOO_GLOBAL_CB.reason)
     conn = getattr(_yahoo_local, "conn", None)
     if conn is None:
         _bump_metric("connects")
@@ -613,11 +960,24 @@ def _yahoo_chart_get(path, timeout=15):
         raw = resp.read(2_097_153)
         if will_close:
             _reset_yahoo_conn()
+        if status in YAHOO_CB_RATE_LIMIT_STATUSES:
+            opened = _YAHOO_GLOBAL_CB.record_failure(f"HTTP {status}")
+            if opened:
+                print(f"[차단기] 야후 요청 제한(HTTP {status}) 연속 {YAHOO_CB_RATE_LIMIT_THRESHOLD}회 — "
+                      f"{int(YAHOO_CB_COOLDOWNS[0] // 60)}분간 야후 호출을 멈춥니다", file=sys.stderr)
+            raise YahooHTTPError(status)
+        # 429/403 이 아닌 응답이면 요청 제한은 풀린 것 — 전역 차단기 연속 실패 초기화
+        _YAHOO_GLOBAL_CB.record_success()
         if status != 200:
-            raise ValueError(f"HTTP {status}")
+            raise YahooHTTPError(status)
         return raw, enc
-    except Exception:
+    except (YahooHTTPError, CircuitOpenError):
         _reset_yahoo_conn()
+        raise
+    except Exception as err:
+        _reset_yahoo_conn()
+        # 연결 오류 — 반열림 확인 요청이었다면 안전하게 다시 '열림'으로 되돌린다
+        _YAHOO_GLOBAL_CB.record_failure(f"network: {err}", count=False)
         raise
 
 
@@ -661,8 +1021,11 @@ def fetch_chart(symbol, interval, rng, retries=2):
     qsym = urllib.parse.quote(symbol, safe="")
     path = (f"/v8/finance/chart/{qsym}"
             f"?interval={interval}&range={rng}&includePrePost=true")
+    breaker = _yahoo_symbol_breaker(symbol)
     last_err = None
     for attempt in range(retries + 1):
+        if not breaker.allow():
+            raise CircuitOpenError(breaker.retry_after(), breaker.reason)
         try:
             raw, enc = _yahoo_chart_get(path)
             if enc != "identity":
@@ -699,11 +1062,21 @@ def fetch_chart(symbol, interval, rng, retries=2):
                     high_bars.append((t, float(h)))
             if not bars:
                 raise ValueError(f"no closes for {symbol} {interval}")
+            breaker.record_success()
             return {"bars": bars, "highs": highs, "high_bars": high_bars, "meta": meta}
+        except CircuitOpenError:
+            _reset_yahoo_conn()
+            # 확인 요청이 실제로 나가지 못한 것(전역 차단 등)뿐 — 종목 차단기를 막지 않게 표시만 푼다
+            breaker.cancel_probe()
+            raise
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError,
                 json.JSONDecodeError, OSError, http.client.HTTPException) as err:
             _reset_yahoo_conn()
             last_err = err
+            opened = breaker.record_failure(str(err))
+            if opened:
+                # 방금 연 종목 차단기 — 쉼이 끝날 때까지 이 종목은 야후를 부르지 않는다
+                raise CircuitOpenError(breaker.retry_after(), breaker.reason)
             if attempt < retries:
                 time.sleep(1.5 * (attempt + 1))
     raise ValueError(f"fetch failed for {symbol} {interval}/{rng}: {last_err}")
@@ -1002,6 +1375,8 @@ def fetch_chart_cached(symbol, tf_code, now_kst=None):
         try:
             delta = fetch_chart(symbol, spec["api_iv"], spec["delta_range"])
         except (ValueError, KeyError, TypeError) as err:
+            if isinstance(err, CircuitOpenError):
+                raise  # 차단 중 — Full 폴백도 시도하지 않고 바로 실패(요청 0건)
             print(f"[{symbol} {tf_code}] 델타 조회 실패 → Full 폴백: {err}", file=sys.stderr)
         if delta and delta.get("bars"):
             new_bars = [[int(t), float(c)] for t, c in delta.get("bars") or [] if c is not None]

@@ -1,7 +1,10 @@
 {
- "version": 44,
- "notes": "v44: 수동 유튜브 복구 명령어 제거 · 차단 시 자동복구 후 '마음의 숲' 테스트 및 완료 알림",
+ "version": 45,
+ "notes": "v45 안정성 팩: 감독 루프(supervisor.sh·과열 방지 재시작) · 연속 오류 차단기(야후 429/403 5→15→30분, 블로그 순위 30분→2시간) · Termux:Boot 부팅 자동 시작 · 배터리 40°C 경고 · 고아 ffmpeg/yt-dlp 정리 · 임시 음원 찌꺼기 정리 · 일요일 새벽 주간 클린 리프레시 · /health 반죽음 자가 점검 · PID 락(중복 실행 방지)",
  "files": [
+  "check.py",
+  "rsi_loop.py",
+  "bot_panel.py",
   "music_bot.py"
  ]
 }
