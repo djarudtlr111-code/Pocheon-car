@@ -1,6 +1,6 @@
 {
- "version": 46,
- "notes": "v46 터널 자동 재연결 + 새 주소 자동 동기화: cloudflared 자동 재연결 Watchdog(30초 주기 · 인터넷 확인 후에만 판정 · 프로세스 사망/3회 연속 /health 실패 시 재시작 · 90초 유예 · 30→60→120→300초 백오프) · 새 주소 Google Form 자동 보고(PIN 원문 없이 sig 해시만) · 세대 카운터로 옛 로그 스레드 차단 · /status cf_watchdog 추가",
+ "version": 47,
+ "notes": "v47 안정성 3종(발열·용량 거의 0): ① 업데이트 자동 롤백 — 적용 직전 직전 파일을 update_backup/ 1세대 백업(meta.json) · py_compile+샌드박스 import 2중 검사 · os.execv 뒤 30초 안에 로컬 /health 정상+메인 루프 생존 → verified, 실패/연속 기동 실패 시 직전 백업 자동 복원 + blocked_version 차단 + #에이전트 1회 알림 · 독립 기동 트랩(boot_trap.py) ② 문의·예약 하루 1회 텍스트 백업(사진 제외 · sha256 동일 시 전송 스킵 · KST 03:30~04:00 또는 24시간 경과/첫 기동 · 25KB 상한 최신순 절단 · sig 해시 · 비공개 Google Form → memo_sync 가 로컬 work/airphone_backups/ 에만 저장, GitHub 미포함) ③ 로그 2MB 자동 자르기(기동 1회 + 6시간마다, 2MB 초과 *.log 만 최근 500줄 in-place) · /status update_rollback·inquiry_backup·log_rotate 추가",
  "files": [
   "bot_panel.py"
  ]

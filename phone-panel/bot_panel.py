@@ -78,6 +78,45 @@ LOCAL_VERSION_FILE = BASE_DIR / "local_version.txt"
 DEFAULT_LOCAL_VERSION = 34
 _update_lock = threading.Lock()
 
+# ---- v47: 업데이트 자동 롤백 + 문의·예약 하루 1회 텍스트 백업 + 로그 2MB 자동 자르기
+UPDATE_BACKUP_DIR = BASE_DIR / "update_backup"
+UPDATE_BACKUP_META = UPDATE_BACKUP_DIR / "meta.json"
+UPDATE_BACKUP_TRAP = UPDATE_BACKUP_DIR / "boot_trap.py"
+BLOCKED_VERSION_FILE = BASE_DIR / "blocked_version.txt"
+UPDATE_ROLLBACK_STATE_FILE = BASE_DIR / "update_rollback_state.json"
+try:
+    UPDATE_VERIFY_TIMEOUT = max(5.0, float(os.environ.get("SEONSIM_UPDATE_VERIFY_SECONDS", "30") or 30))
+except ValueError:
+    UPDATE_VERIFY_TIMEOUT = 30.0
+UPDATE_VERIFY_INTERVAL = 1.0
+UPDATE_VERIFY_CONSECUTIVE = 2       # 연속 이만큼 정상이면 verified 확정
+UPDATE_MAX_BOOT_ATTEMPTS = 2        # 같은 새 버전에서 이만큼 기동됐는데도 검증 전이면 롤백
+BOOT_TRAP_FLAG = "--boot-trap"
+_update_rb_lock = threading.Lock()
+_panel_serving = False              # serve_forever 직전에 True (기동 검증용)
+
+INQUIRY_BACKUP_ID = "inquiries_backup"
+INQUIRY_BACKUP_HASH_FILE = BASE_DIR / "inquiry_backup_hash.txt"
+INQUIRY_BACKUP_STATE_FILE = BASE_DIR / "inquiry_backup_state.json"
+INQUIRY_BACKUP_MAX_BYTES = 25 * 1024          # Google Form 1건당 안전 상한
+INQUIRY_BACKUP_INTERVAL_SECONDS = 600          # 10분마다 조건만 확인 (평소 발열·용량 0)
+INQUIRY_BACKUP_WINDOW_START = 3 * 60 + 30      # KST 03:30 ~ 04:00 하루 1회 창
+INQUIRY_BACKUP_WINDOW_END = 4 * 60
+INQUIRY_BACKUP_STALE_SECONDS = 24 * 3600
+INQUIRY_BACKUP_RETRY_SECONDS = 1800
+INQUIRY_BACKUP_TIMEOUT = 20.0
+_inq_backup_lock = threading.Lock()
+_inq_backup_default_state = {
+    "last_backup_at": None, "last_backup_count": 0, "last_backup_status": "",
+    "last_hash_prefix": "", "last_attempt_at": None, "last_error": "",
+}
+
+LOG_ROTATE_MAX_BYTES = 2 * 1024 * 1024
+LOG_ROTATE_KEEP_LINES = 500
+LOG_ROTATE_INTERVAL_SECONDS = 6 * 3600
+LOG_ROTATE_STATE_FILE = BASE_DIR / "log_rotate_state.json"
+_log_rotate_lock = threading.Lock()
+
 _procs: dict[str, subprocess.Popen | None] = {"bot": None, "rsi": None, "cf": None}
 _tunnel_url: str = ""
 _tunnel_lock = threading.Lock()
@@ -1201,6 +1240,34 @@ def _download_and_verify(files: list[str], base_url: str | None = None) -> tuple
             if proc.returncode != 0:
                 raise ValueError(f"{name} 문법 검사 실패: {(proc.stderr or proc.stdout).strip()[:200]}")
             downloaded.append(target)
+        # v47: 문법(py_compile) 검사에 더해 임시 샌드박스에서 실제 import 까지 확인한다 (2중 검사)
+        if downloaded:
+            sandbox = tmp / "import_sandbox"
+            sandbox.mkdir(exist_ok=True)
+            for name in UPDATE_ALLOWED_FILES:
+                src = BASE_DIR / name
+                if src.is_file():
+                    try:
+                        shutil.copyfile(src, sandbox / name)
+                    except OSError:
+                        pass
+            for src in downloaded:
+                shutil.copyfile(src, sandbox / src.name)
+            mod_names = [Path(p).stem for p in downloaded]
+            env = dict(os.environ)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            import_code = (
+                "import importlib, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "for m in sys.argv[2:]:\n"
+                "    importlib.import_module(m)\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", import_code, str(sandbox)] + mod_names,
+                capture_output=True, text=True, timeout=45, env=env, cwd=str(sandbox),
+            )
+            if proc.returncode != 0:
+                raise ValueError(f"import 검사 실패: {(proc.stderr or proc.stdout).strip()[-200:]}")
         return tmp, downloaded
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1225,14 +1292,14 @@ def notify_update(applied: list[str], remote_version: int) -> bool:
         return False
 
 
-def restart_panel() -> None:
-    """자동 업데이트 재시작: bot · rsi 만 끄고 cf(외부 터널)는 살려둔 채 bot_panel.py 만 다시 실행한다.
+def _reexec_panel(with_trap: bool = False) -> None:
+    """현재 프로세스를 bot_panel.py 로 다시 exec 한다 (봇·RSI 종료 · PID 락 해제 · cf 는 유지).
 
-    cloudflared 는 start_new_session=True 로 띄웠으니 부모가 execv 로 바뀌어도 살아남고,
-    새 bot_panel 이 같은 포트를 다시 열면 기존 trycloudflare 주소가 그대로 유지된다.
+    with_trap=True 이면 exec 전에 v47 기동 트랩을 새 세션으로 띄운다 — 새 코드가 import/런타임
+    오류로 30초 안에 검증을 못 남기면 트랩이 직전 백업으로 되돌린다.
     """
     _save_panel_state()  # 지금 켜져 있던 상태(봇·RSI·cf)를 남겨 _restore_state() 가 다시 켜게 한다
-    # v45: os.execv 전에 bot_panel PID 락을 먼저 놓는다 (새 v45 프로세스가 락을 다시 잡을 수 있게)
+    # v45: os.execv 전에 bot_panel PID 락을 먼저 놓는다 (새 프로세스가 락을 다시 잡을 수 있게)
     try:
         check.release_pid_lock("bot_panel")
     except Exception:  # noqa: BLE001
@@ -1242,22 +1309,588 @@ def restart_panel() -> None:
         if p is not None and p.poll() is None:
             try:
                 os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
             try:
                 p.wait(timeout=4)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 try:
                     p.kill()
-                except Exception:
+                except Exception:  # noqa: BLE001
                     pass
         _procs[key] = None
+    if with_trap:
+        _spawn_boot_trap()
     script = str(Path(__file__).resolve())
     os.execv(sys.executable, [sys.executable, script])
 
 
+def restart_panel() -> None:
+    """자동 업데이트 재시작: bot · rsi 만 끄고 cf(외부 터널)는 살려둔 채 bot_panel.py 만 다시 실행한다.
+
+    cloudflared 는 start_new_session=True 로 띄웠으니 부모가 execv 로 바뀌어도 살아남고,
+    새 bot_panel 이 같은 포트를 다시 열면 기존 trycloudflare 주소가 그대로 유지된다.
+    """
+    _reexec_panel(with_trap=True)
+
+
+# ---------------------------------------------------------------- v47: 업데이트 자동 롤백
+
+def _read_small_json(path, fallback):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return fallback
+
+
+def _write_small_json(path, obj) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_backup_meta() -> dict | None:
+    meta = _read_small_json(UPDATE_BACKUP_META, None)
+    return meta if isinstance(meta, dict) else None
+
+
+def _write_backup_meta(meta: dict) -> None:
+    UPDATE_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    _write_small_json(UPDATE_BACKUP_META, meta)
+
+
+def _read_rollback_state() -> dict:
+    st = _read_small_json(UPDATE_ROLLBACK_STATE_FILE, {})
+    return st if isinstance(st, dict) else {}
+
+
+def _update_rollback_state(**fields) -> dict:
+    st = _read_rollback_state()
+    st.update(fields)
+    try:
+        _write_small_json(UPDATE_ROLLBACK_STATE_FILE, st)
+    except OSError:
+        pass
+    return st
+
+
+def get_blocked_version() -> int | None:
+    """기동 실패로 롤백된 버전 번호 — 같은 버전은 다시 다운로드하지 않는다."""
+    try:
+        if BLOCKED_VERSION_FILE.exists():
+            raw = BLOCKED_VERSION_FILE.read_text(encoding="utf-8", errors="replace").strip()
+            if raw:
+                return int(raw.split()[0])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _set_blocked_version(version) -> None:
+    try:
+        BLOCKED_VERSION_FILE.write_text(f"{int(version)}\n", encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+_BOOT_TRAP_TEMPLATE = r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# pocheon-managed — v47 공기계 리모컨 업데이트 기동 트랩 (업데이터가 update_backup/ 에 써 둔다)
+# 사용: python3 boot_trap.py <panel_dir> <panel_pid> <supervised 0|1> <timeout_sec>
+# 새 bot_panel 이 timeout 안에 meta.json verified=true 를 남기지 않거나 프로세스가 죽으면
+# 직전 백업 파일로 되돌리고 local_version=prev · blocked_version=new 를 남긴다 (1회 알림).
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+ALLOWED = ("check.py", "rsi_loop.py", "bot_panel.py", "music_bot.py")
+KST = timezone(timedelta(hours=9))
+
+
+def now_iso():
+    return datetime.now(KST).isoformat(timespec="seconds")
+
+
+def read_json(path, fallback):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return fallback
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def pid_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def notify(panel_dir, prev, new, reason):
+    try:
+        with open(os.path.join(panel_dir, "agent_webhook.txt"), encoding="utf-8") as f:
+            wh = f.read().strip()
+        if not (wh.startswith("https://discord.com/api/webhooks/")
+                or wh.startswith("https://discordapp.com/api/webhooks/")):
+            return False
+        msg = "⏪ v%s 기동 실패 → v%s로 자동 롤백 완료 (원인: %s)" % (new, prev, reason)
+        body = json.dumps({"content": msg, "allowed_mentions": {"parse": []}}).encode("utf-8")
+        req = urllib.request.Request(wh, data=body, method="POST", headers={
+            "Content-Type": "application/json", "User-Agent": "PocheonPanelTrap/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read(1024)
+        return True
+    except Exception:
+        return False
+
+
+def rollback(panel_dir, reason):
+    bdir = os.path.join(panel_dir, "update_backup")
+    meta_path = os.path.join(bdir, "meta.json")
+    meta = read_json(meta_path, None)
+    if not isinstance(meta, dict) or meta.get("verified") or meta.get("rolled_back"):
+        return False
+    restored = []
+    for name in (meta.get("files") or []):
+        if name not in ALLOWED:
+            continue
+        src = os.path.join(bdir, name)
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(panel_dir, name)
+        tmp = dst + ".rbnew"
+        try:
+            shutil.copyfile(src, tmp)
+            try:
+                os.chmod(tmp, os.stat(dst).st_mode & 0o777)
+            except OSError:
+                pass
+            os.replace(tmp, dst)
+            restored.append(name)
+        except OSError:
+            pass
+    try:
+        prev = int(meta.get("prev_version"))
+    except Exception:
+        prev = None
+    try:
+        new = int(meta.get("new_version"))
+    except Exception:
+        new = None
+    if prev is not None:
+        try:
+            with open(os.path.join(panel_dir, "local_version.txt"), "w", encoding="utf-8") as f:
+                f.write("%d\n" % prev)
+        except OSError:
+            pass
+    if new is not None:
+        try:
+            with open(os.path.join(panel_dir, "blocked_version.txt"), "w", encoding="utf-8") as f:
+                f.write("%d\n" % new)
+        except OSError:
+            pass
+    notified = False
+    lock = os.path.join(bdir, "notify.lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+        if prev is not None and new is not None:
+            notified = notify(panel_dir, prev, new, reason)
+    except FileExistsError:
+        notified = False
+    except OSError:
+        notified = False
+    at = now_iso()
+    meta.update({"verified": False, "rolled_back": True, "rollback_at": at,
+                 "rollback_reason": reason, "rollback_notified": bool(notified), "restored": restored})
+    write_json(meta_path, meta)
+    st_path = os.path.join(panel_dir, "update_rollback_state.json")
+    st = read_json(st_path, {})
+    if not isinstance(st, dict):
+        st = {}
+    st.update({"last_backup_version": prev, "current_version": prev, "blocked_version": new,
+               "verified": False, "last_rollback_at": at, "last_rollback_reason": reason})
+    write_json(st_path, st)
+    return True
+
+
+def restart_panel(panel_dir):
+    try:
+        logf = open(os.path.join(panel_dir, "panel_out.log"), "ab")
+        subprocess.Popen([sys.executable, os.path.join(panel_dir, "bot_panel.py")], cwd=panel_dir,
+                         stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+                         start_new_session=True)
+    except Exception:
+        pass
+
+
+def main(argv):
+    if len(argv) < 5:
+        return 2
+    panel_dir = argv[1]
+    try:
+        pid = int(argv[2])
+        supervised = argv[3] == "1"
+        timeout = float(argv[4])
+    except ValueError:
+        return 2
+    bdir = os.path.join(panel_dir, "update_backup")
+    meta_path = os.path.join(bdir, "meta.json")
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        meta = read_json(meta_path, None)
+        if not isinstance(meta, dict):
+            return 0
+        if meta.get("verified") or meta.get("rolled_back"):
+            return 0
+        if not pid_alive(pid):
+            rollback(panel_dir, "기동 직후 프로세스 종료")
+            if not supervised:
+                restart_panel(panel_dir)
+            return 0
+        time.sleep(0.5)
+    meta = read_json(meta_path, None)
+    if isinstance(meta, dict) and not meta.get("verified") and not meta.get("rolled_back"):
+        rollback(panel_dir, "%d초 안에 /health 응답 없음" % int(timeout))
+        if pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+            time.sleep(0.5)
+            if pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        if not supervised:
+            restart_panel(panel_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+'''
+
+
+def create_update_backup(files: list[str], prev_version: int, new_version: int) -> dict:
+    """v47: 업데이트 직전 교체 대상 파일을 1세대 백업(update_backup/)으로 복사하고 meta.json 을 쓴다.
+
+    · 매 업데이트마다 update_backup/ 내용은 통째로 새로 덮어쓴다 (약 0.6MB).
+    · 독립 기동 트랩(boot_trap.py)도 여기에 함께 써 둔다 — 새 bot_panel 이 import 단계에서
+      죽어도 옛 코드가 만든 이 스크립트가 스스로 롤백할 수 있다.
+    """
+    valid = [str(n) for n in (files or []) if str(n) in UPDATE_ALLOWED_FILES]
+    if not valid:
+        raise ValueError("백업할 파일이 없습니다")
+    UPDATE_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    for old in list(UPDATE_BACKUP_DIR.iterdir()):
+        try:
+            if old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+            else:
+                old.unlink()
+        except OSError:
+            pass
+    copied: list[str] = []
+    hashes: dict[str, str] = {}
+    for name in valid:
+        src = BASE_DIR / name
+        if not src.is_file():
+            continue
+        data = src.read_bytes()
+        (UPDATE_BACKUP_DIR / name).write_bytes(data)
+        copied.append(name)
+        hashes[name] = hashlib.sha256(data).hexdigest()[:16]
+    if not copied:
+        raise ValueError("백업할 원본 파일이 없습니다")
+    try:
+        UPDATE_BACKUP_TRAP.write_text(_BOOT_TRAP_TEMPLATE, encoding="utf-8")
+    except OSError:
+        pass
+    meta = {
+        "prev_version": int(prev_version),
+        "new_version": int(new_version),
+        "files": copied,
+        "updated_at": _now_kst_iso(),
+        "verified": False,
+        "rolled_back": False,
+        "boot_attempts": 0,
+        "backup_sha": hashes,
+        "verify_timeout_sec": UPDATE_VERIFY_TIMEOUT,
+    }
+    _write_backup_meta(meta)
+    _update_rollback_state(last_backup_version=int(prev_version), pending_version=int(new_version),
+                           verified=False, last_backup_at=meta["updated_at"])
+    return meta
+
+
+def notify_update_rollback(prev, new, reason) -> bool:
+    """v47: 자동 롤백 결과를 #에이전트 웹훅으로 1회 알린다."""
+    webhook = get_agent_webhook()
+    if not webhook:
+        return False
+    payload = {
+        "allowed_mentions": {"parse": []},
+        "content": f"⏪ v{new} 기동 실패 → v{prev}로 자동 롤백 완료 (원인: {reason})",
+    }
+    try:
+        check.post_discord(webhook, payload)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[롤백] 디코 알림 실패: {exc}")
+        return False
+
+
+def perform_update_rollback(reason: str, *, notify: bool = True, restart: bool = True) -> dict:
+    """v47: 기동 실패한 새 버전을 직전 백업으로 되돌리고 blocked_version 을 남긴다 (1회 알림)."""
+    with _update_rb_lock:
+        meta = _read_backup_meta()
+        if not meta:
+            return {"ok": False, "reason": "no_meta"}
+        if meta.get("rolled_back"):
+            return {"ok": False, "reason": "already_rolled_back"}
+        restored: list[str] = []
+        for name in meta.get("files") or []:
+            if name not in UPDATE_ALLOWED_FILES:
+                continue
+            src = UPDATE_BACKUP_DIR / name
+            if not src.is_file():
+                continue
+            dst = BASE_DIR / name
+            tmp = dst.with_name(dst.name + ".rbnew")
+            try:
+                tmp.write_bytes(src.read_bytes())
+                try:
+                    os.chmod(tmp, os.stat(dst).st_mode & 0o777)
+                except OSError:
+                    pass
+                os.replace(tmp, dst)
+                restored.append(name)
+            except OSError:
+                pass
+        try:
+            prev = int(meta.get("prev_version"))
+        except (TypeError, ValueError):
+            prev = None
+        try:
+            new = int(meta.get("new_version"))
+        except (TypeError, ValueError):
+            new = None
+        if prev is not None:
+            try:
+                LOCAL_VERSION_FILE.write_text(f"{prev}\n", encoding="utf-8")
+            except OSError:
+                pass
+        if new is not None:
+            _set_blocked_version(new)
+        now = _now_kst_iso()
+        notified = False
+        if notify:
+            lock = UPDATE_BACKUP_DIR / "notify.lock"
+            try:
+                fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                notified = notify_update_rollback(prev, new, reason)
+            except FileExistsError:
+                notified = False
+            except OSError:
+                notified = False
+        meta.update({"verified": False, "rolled_back": True, "rollback_at": now,
+                     "rollback_reason": reason, "rollback_notified": bool(notified),
+                     "restored": restored})
+        _write_backup_meta(meta)
+        _update_rollback_state(last_backup_version=prev, current_version=prev, blocked_version=new,
+                               verified=False, last_rollback_at=now, last_rollback_reason=reason)
+    print(f"[롤백] v{new} → v{prev} 자동 롤백 완료 (원인: {reason}) 복원: {', '.join(restored)}", flush=True)
+    if restart:
+        _reexec_panel()
+    return {"ok": True, "prev_version": prev, "new_version": new, "restored": restored,
+            "notified": notified, "reason": reason}
+
+
+def _spawn_boot_trap() -> bool:
+    """v47: 업데이트 미검증 상태면 독립 기동 트랩(boot_trap.py)을 새 세션으로 띄운다 (execv 뒤에도 살아남는다)."""
+    try:
+        meta = _read_backup_meta()
+        if not meta or meta.get("verified") or meta.get("rolled_back"):
+            return False
+        trap = UPDATE_BACKUP_TRAP
+        if not trap.is_file():
+            UPDATE_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            trap.write_text(_BOOT_TRAP_TEMPLATE, encoding="utf-8")
+        supervised = "1" if os.environ.get("POCHEON_SUPERVISED") == "1" else "0"
+        logf = open(UPDATE_BACKUP_DIR / "trap.log", "ab")
+        subprocess.Popen(
+            [sys.executable, str(trap), str(BASE_DIR), str(os.getpid()), supervised,
+             str(int(UPDATE_VERIFY_TIMEOUT))],
+            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+            start_new_session=True, cwd=str(BASE_DIR), close_fds=True,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[업데이트] 기동 트랩 실행 실패: {exc}")
+        return False
+
+
+def update_rollback_on_boot() -> dict:
+    """v47: 새 버전으로 막 exec 된 직후 1회 호출.
+
+    · update_backup/meta.json 이 '미검증' 상태로 남아 있으면 이번 기동을 시도 횟수에 +1.
+    · 같은 새 버전에서 두 번째 기동이면(첫 기동이 검증 전에 죽었다는 뜻) 즉시 롤백 후 재기동.
+    · 첫 기동이면 30초 안에 /health 정상 응답 + 메인 루프 생존을 확인하는 검증 스레드를 시작한다.
+    """
+    meta = _read_backup_meta()
+    if not meta:
+        return {"action": "none"}
+    if meta.get("verified"):
+        return {"action": "already_verified"}
+    if meta.get("rolled_back"):
+        return {"action": "already_rolled_back"}
+    try:
+        newv = int(meta.get("new_version"))
+    except (TypeError, ValueError):
+        return {"action": "invalid_meta"}
+    if newv != get_local_version():
+        return {"action": "not_current", "new_version": newv, "local": get_local_version()}
+    attempts = int(meta.get("boot_attempts") or 0) + 1
+    meta["boot_attempts"] = attempts
+    meta["last_boot_at"] = _now_kst_iso()
+    _write_backup_meta(meta)
+    if attempts >= UPDATE_MAX_BOOT_ATTEMPTS:
+        res = perform_update_rollback(f"기동 연속 실패 {attempts}회", notify=True, restart=True)
+        return {"action": "rolled_back", "attempts": attempts, "result": res}
+    threading.Thread(target=_update_verify_loop, args=(newv,), daemon=True,
+                     name="seonsim-update-verify").start()
+    return {"action": "verifying", "attempts": attempts, "new_version": newv}
+
+
+def _local_health_ok(port: int | None = None, timeout: float = 3.0) -> bool:
+    """로컬 http://127.0.0.1:<PORT>/health 가 HTTP 200 + {"ok": true} 인지 (v47 기동 검증용)."""
+    try:
+        url = f"http://127.0.0.1:{int(port or PORT)}/health"
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if int(getattr(resp, "status", 200) or 200) != 200:
+                return False
+            raw = resp.read(1024)
+        data = json.loads(raw.decode("utf-8", "replace"))
+        return isinstance(data, dict) and data.get("ok") is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _mark_update_verified(new_version: int) -> bool:
+    meta = _read_backup_meta()
+    if not meta or meta.get("rolled_back"):
+        return False
+    now = _now_kst_iso()
+    meta["verified"] = True
+    meta["verified_at"] = now
+    _write_backup_meta(meta)
+    _update_rollback_state(last_backup_version=meta.get("prev_version"), current_version=int(new_version),
+                           verified=True, last_verified_at=now, verified_version=int(new_version))
+    print(f"[업데이트] v{new_version} 기동 검증 완료 (/health 정상 · 메인 루프 생존) → verified", flush=True)
+    return True
+
+
+def _update_verify_loop(new_version: int, *, health_fn=None, alive_fn=None, serving_fn=None,
+                        timeout: float | None = None, interval: float | None = None,
+                        consecutive_needed: int | None = None, rollback_fn=None) -> dict:
+    """v47: 새 버전 기동 후 최대 30초 동안 로컬 /health 와 메인 루프 생존을 확인한다.
+
+    · 연속 2회(기본 1초 간격) 정상 → meta.json verified=true 확정.
+    · 30초 안에 확인 못 하면 직전 백업으로 자동 롤백 + 재기동.
+    """
+    health_fn = health_fn or _local_health_ok
+    alive_fn = alive_fn or (lambda: bool(threading.main_thread().is_alive()))
+    serving_fn = serving_fn or (lambda: bool(_panel_serving))
+    timeout = UPDATE_VERIFY_TIMEOUT if timeout is None else float(timeout)
+    interval = UPDATE_VERIFY_INTERVAL if interval is None else float(interval)
+    need = UPDATE_VERIFY_CONSECUTIVE if consecutive_needed is None else int(consecutive_needed)
+    deadline = time.monotonic() + timeout
+    ok_streak = 0
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        meta = _read_backup_meta()
+        if not meta or meta.get("rolled_back"):
+            return {"ok": False, "action": "aborted"}
+        if meta.get("verified"):
+            return {"ok": True, "action": "already_verified"}
+        try:
+            good = bool(alive_fn()) and bool(serving_fn()) and bool(health_fn())
+        except Exception:  # noqa: BLE001
+            good = False
+        if good:
+            ok_streak += 1
+            if ok_streak >= need:
+                _mark_update_verified(new_version)
+                return {"ok": True, "action": "verified"}
+        else:
+            ok_streak = 0
+    fn = rollback_fn or perform_update_rollback
+    res = fn("30초 안에 /health 정상 응답 없음", notify=True, restart=True)
+    return {"ok": False, "action": "rolled_back", "result": res}
+
+
+def update_rollback_status() -> dict:
+    """v47: GET /status 용 업데이트 자동 롤백 요약."""
+    meta = _read_backup_meta() or {}
+    st = _read_rollback_state()
+    blocked = get_blocked_version()
+
+    def _pick(key, alt=None):
+        v = meta.get(key)
+        if v is None and alt:
+            v = st.get(alt)
+        return v
+
+    return {
+        "last_backup_version": _pick("prev_version", "last_backup_version"),
+        "new_version": _pick("new_version", "pending_version"),
+        "current_version": get_local_version(),
+        "verified": bool(meta.get("verified")) if meta else False,
+        "verified_at": meta.get("verified_at") or st.get("last_verified_at") or "",
+        "blocked_version": blocked,
+        "last_rollback_at": st.get("last_rollback_at") or "",
+        "last_rollback_reason": st.get("last_rollback_reason") or "",
+        "last_backup_at": meta.get("updated_at") or st.get("last_backup_at") or "",
+        "boot_attempts": int(meta.get("boot_attempts") or 0),
+        "backup_files": list(meta.get("files") or []),
+        "verify_timeout_sec": UPDATE_VERIFY_TIMEOUT,
+    }
+
+
 def check_for_update(base_url: str | None = None, restart: bool = True) -> dict:
-    """원격 version.json 이 로컬 버전보다 높으면 받아서 검증 후 교체·재시작한다."""
+    """원격 version.json 이 로컬 버전보다 높으면 받아서 검증 후 교체·재시작한다.
+
+    v47: 적용 직전 직전 파일을 update_backup/ 에 백업하고, 기동 검증(30초)에 실패하면 자동 롤백.
+    롤백으로 차단된 버전(blocked_version)은 다시 받지 않는다 — 더 높은 새 버전이 오면 정상 업데이트.
+    """
     with _update_lock:
         try:
             remote = fetch_remote_version(base_url)
@@ -1272,6 +1905,11 @@ def check_for_update(base_url: str | None = None, restart: bool = True) -> dict:
         local_version = get_local_version()
         if remote_version <= local_version:
             return {"updated": False, "version": local_version, "remote": remote_version}
+        blocked = get_blocked_version()
+        if blocked is not None and remote_version == blocked:
+            return {"updated": False, "version": local_version, "remote": remote_version,
+                    "blocked": blocked,
+                    "reason": f"v{remote_version} 기동 실패 이력으로 차단됨 — 다음 버전 대기"}
         files = remote.get("files")
         if not isinstance(files, list) or not files:
             files = list(UPDATE_DEFAULT_FILES)
@@ -1281,6 +1919,8 @@ def check_for_update(base_url: str | None = None, restart: bool = True) -> dict:
             return {"updated": False, "reason": f"다운로드·검증 실패: {exc}"}
         applied: list[str] = []
         try:
+            backup_names = [p.name for p in downloaded if (BASE_DIR / p.name).is_file()]
+            create_update_backup(backup_names, local_version, remote_version)
             for src in downloaded:
                 dst = BASE_DIR / src.name
                 if dst.name in ("token.txt", "rsi_webhook.txt", "blog_webhook.txt", "pin.txt"):
@@ -1290,6 +1930,8 @@ def check_for_update(base_url: str | None = None, restart: bool = True) -> dict:
                 os.replace(staged, dst)
                 applied.append(dst.name)
             LOCAL_VERSION_FILE.write_text(f"{remote_version}\n", encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            return {"updated": False, "reason": f"백업·적용 실패: {exc}"}
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         notify_update(applied, remote_version)
@@ -3742,6 +4384,10 @@ class Handler(BaseHTTPRequestHandler):
                 "pin_guard": pin_guard_status(),
                 "watchdog": watchdog_status(),
                 "cf_watchdog": cf_watchdog_status(),
+                # v47: 업데이트 자동 롤백 · 문의·예약 텍스트 백업 · 로그 2MB 자동 자르기
+                "update_rollback": update_rollback_status(),
+                "inquiry_backup": inquiry_backup_status(),
+                "log_rotate": log_rotate_status(),
                 "tunnel_url": turl,
                 "pin_suffix": f"/?pin={pin}" if pin else "",
                 "rsi_config": cfg,
@@ -4215,6 +4861,349 @@ def _restore_state() -> None:
     if get_want("cf") or state.get("cf") or get_cf_token():
         ok, m = start_tunnel()
         print(f"[자동시작] 외부 터널: {m}")
+
+
+# ---------------------------------------------------------------- v47: 💾 문의·예약 하루 1회 텍스트 백업
+# 사진 데이터 제외 · 글자 JSON 만 · sha256 변경이 있을 때만 비공개 Google Form(본인 응답)으로 1회 전송.
+# 수신은 tools/memo_sync.py 가 로컬 work/airphone_backups/ 에만 저장한다 — 공개 GitHub 에는 절대 올리지 않는다.
+
+def _load_inq_backup_state() -> dict:
+    st = _read_small_json(INQUIRY_BACKUP_STATE_FILE, {})
+    out = dict(_inq_backup_default_state)
+    if isinstance(st, dict):
+        out.update(st)
+    return out
+
+
+def _save_inq_backup_state(st: dict) -> None:
+    try:
+        _write_small_json(INQUIRY_BACKUP_STATE_FILE, st)
+    except OSError:
+        pass
+
+
+def _inq_backup_items() -> list[dict]:
+    """사진을 뺀 문의·예약 글자 항목 (최신순). 사진은 개수(photo_count)만 남긴다."""
+    st = _inq_load()
+    out = []
+    for it in st.get("items") or []:
+        if not isinstance(it, dict):
+            continue
+        item = {k: v for k, v in it.items()
+                if k not in ("photos", "photo_data") and not str(k).startswith("photo_data")}
+        item["photo_count"] = len(it.get("photos") or [])
+        out.append(item)
+    out.sort(key=lambda x: (str(x.get("updated_at") or ""), str(x.get("created_at") or ""),
+                            str(x.get("id") or "")), reverse=True)
+    return out
+
+
+def inq_backup_digest(items: list) -> str:
+    canon = json.dumps(items, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def inq_backup_sig(pin: str, digest: str) -> str:
+    return hashlib.sha256((str(pin) + "|inq|" + str(digest)).encode("utf-8")).hexdigest()[:16]
+
+
+def build_inquiry_backup_payload(items: list | None = None, pin: str | None = None,
+                                 max_bytes: int | None = None, now_iso: str | None = None) -> dict:
+    """문의·예약 텍스트만 담은 백업 payload. 25KB 상한을 넘으면 오래된 항목부터 잘라낸다(최신순 절단)."""
+    items = list(items if items is not None else _inq_backup_items())
+    items.sort(key=lambda x: (str(x.get("updated_at") or ""), str(x.get("created_at") or ""),
+                              str(x.get("id") or "")), reverse=True)
+    pin = get_pin() if pin is None else pin
+    max_bytes = INQUIRY_BACKUP_MAX_BYTES if max_bytes is None else int(max_bytes)
+    total = len(items)
+    kept = items
+    while True:
+        digest = inq_backup_digest(kept)
+        payload = {
+            "op": INQUIRY_BACKUP_ID,
+            "ts": now_iso or _now_kst_iso(),
+            "count": len(kept),
+            "total": total,
+            "truncated": len(kept) < total,
+            "items": kept,
+            "digest": digest,
+            "sig": inq_backup_sig(pin, digest),
+        }
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(body.encode("utf-8")) <= max_bytes or len(kept) <= 1:
+            return payload
+        kept = kept[:-1]  # 가장 오래된 항목부터 버린다
+
+
+def send_inquiry_backup(payload: dict, timeout: float = INQUIRY_BACKUP_TIMEOUT) -> tuple[bool, str]:
+    """비공개 Google Form 응답(본인 계정 전용)으로 문의·예약 텍스트 백업 1건을 POST 한다."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(text.encode("utf-8")) > INQUIRY_BACKUP_MAX_BYTES:
+        return False, "too_large"
+    body = urlencode({
+        CF_FORM_ENTRY_ACT: "추가",
+        CF_FORM_ENTRY_ID: INQUIRY_BACKUP_ID,
+        CF_FORM_ENTRY_TXT: text,
+    }).encode("utf-8")
+    req = urllib.request.Request(CF_FORM_RESPONSE_URL, data=body, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 10) PocheonPanelInquiryBackup/1.0",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            resp.read(1024)
+        if 200 <= status < 400:
+            return True, "ok"
+        return False, f"HTTP {status}"
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:120]
+
+
+def _parse_iso_kst(text) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(text))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_INQ_KST)
+        return dt.astimezone(_INQ_KST)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def inquiry_backup_due(now_dt: datetime, digest: str, last_hash: str,
+                       last_at: datetime | None) -> tuple[bool, str]:
+    """변경이 없으면 절대 보내지 않는다. 변경이 있을 때만 첫 기동 · 하루 1회(KST 03:30~04:00) · 24시간 경과에 보낸다."""
+    if not digest or digest == (last_hash or ""):
+        return False, "unchanged"
+    minutes = now_dt.hour * 60 + now_dt.minute
+    in_window = INQUIRY_BACKUP_WINDOW_START <= minutes < INQUIRY_BACKUP_WINDOW_END
+    last_day = last_at.date() if isinstance(last_at, datetime) else None
+    if in_window and last_day != now_dt.date():
+        return True, "daily_window"
+    if last_at is None:
+        return True, "first_boot"
+    if (now_dt - last_at).total_seconds() >= INQUIRY_BACKUP_STALE_SECONDS:
+        return True, "stale_24h"
+    return False, "waiting_window"
+
+
+def inquiry_backup_tick(now_dt: datetime | None = None, *, sender=None, force: bool = False) -> dict:
+    """v47: 문의·예약 텍스트 백업 1회 점검 — 변경 없으면 전송 없이 끝난다 (발열·용량 0)."""
+    sender = sender or send_inquiry_backup
+    now_dt = now_dt or _inq_now_dt()
+    with _inq_backup_lock:
+        st = _load_inq_backup_state()
+        try:
+            items = _inq_backup_items()
+        except Exception as exc:  # noqa: BLE001
+            return {"sent": False, "reason": f"load_error: {exc}"}
+        if not items:
+            return {"sent": False, "reason": "empty"}
+        digest = inq_backup_digest(items)
+        try:
+            last_hash = INQUIRY_BACKUP_HASH_FILE.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            last_hash = ""
+        last_at = _parse_iso_kst(st.get("last_backup_at") or "")
+        due, why = inquiry_backup_due(now_dt, digest, last_hash, last_at)
+        if force and digest != last_hash:
+            due, why = True, "forced"
+        if not due:
+            if why != "unchanged":
+                st["last_skip_reason"] = why
+                st["last_check_at"] = now_dt.isoformat(timespec="seconds")
+                _save_inq_backup_state(st)
+            return {"sent": False, "reason": why, "digest_prefix": digest[:12], "count": len(items)}
+        # 실패 직후 30분은 다시 시도하지 않는다
+        last_attempt = _parse_iso_kst(st.get("last_attempt_at") or "")
+        if (not force and last_attempt is not None
+                and (now_dt - last_attempt).total_seconds() < INQUIRY_BACKUP_RETRY_SECONDS
+                and str(st.get("last_backup_status") or "").startswith("fail")):
+            return {"sent": False, "reason": "retry_wait", "digest_prefix": digest[:12]}
+        payload = build_inquiry_backup_payload(items, now_iso=now_dt.isoformat(timespec="seconds"))
+        ok, msg = sender(payload)
+        st["last_attempt_at"] = now_dt.isoformat(timespec="seconds")
+        st["last_check_at"] = now_dt.isoformat(timespec="seconds")
+        if ok:
+            try:
+                INQUIRY_BACKUP_HASH_FILE.write_text(digest + "\n", encoding="utf-8")
+            except OSError:
+                pass
+            st.update({
+                "last_backup_at": now_dt.isoformat(timespec="seconds"),
+                "last_backup_count": int(payload.get("count") or 0),
+                "last_backup_status": "ok_truncated" if payload.get("truncated") else "ok",
+                "last_hash_prefix": digest[:12],
+                "last_error": "",
+            })
+            print(f"[문의백업] {payload.get('count')}건 텍스트 백업 전송 ({why}) hash={digest[:12]}", flush=True)
+            _save_inq_backup_state(st)
+            return {"sent": True, "reason": why, "count": payload.get("count"),
+                    "digest_prefix": digest[:12], "truncated": bool(payload.get("truncated"))}
+        st["last_backup_status"] = f"fail: {msg}"[:200]
+        st["last_error"] = str(msg)[:200]
+        _save_inq_backup_state(st)
+        print(f"[문의백업] 전송 실패: {msg}", flush=True)
+        return {"sent": False, "reason": f"fail: {msg}", "digest_prefix": digest[:12]}
+
+
+def inquiry_backup_status() -> dict:
+    """v47: GET /status 용 문의·예약 텍스트 백업 요약."""
+    st = _load_inq_backup_state()
+    return {
+        "enabled": os.environ.get("SEONSIM_INQ_BACKUP", "1") != "0",
+        "last_backup_at": st.get("last_backup_at"),
+        "last_backup_count": int(st.get("last_backup_count") or 0),
+        "last_backup_status": st.get("last_backup_status") or "never",
+        "last_hash_prefix": st.get("last_hash_prefix") or "",
+        "last_check_at": st.get("last_check_at") or "",
+        "last_skip_reason": st.get("last_skip_reason") or "",
+        "interval_sec": INQUIRY_BACKUP_INTERVAL_SECONDS,
+        "window": "03:30-04:00 KST",
+        "max_bytes": INQUIRY_BACKUP_MAX_BYTES,
+    }
+
+
+def inquiry_backup_loop() -> None:
+    time.sleep(5)
+    while True:
+        try:
+            inquiry_backup_tick()
+        except Exception as exc:  # noqa: BLE001 — 백업 오류가 패널을 막지 않게
+            print(f"[문의백업] 점검 오류: {exc}")
+        time.sleep(INQUIRY_BACKUP_INTERVAL_SECONDS)
+
+
+def start_inquiry_backup() -> None:
+    if os.environ.get("SEONSIM_INQ_BACKUP", "1") == "0":
+        print("[문의백업] 문의·예약 텍스트 백업 꺼짐 (SEONSIM_INQ_BACKUP=0)")
+        return
+    print(f"[문의백업] 문의·예약 텍스트 백업 시작 · {INQUIRY_BACKUP_INTERVAL_SECONDS}초마다 점검 · "
+          f"하루 1회(03:30~04:00 KST)/변경 시 · 상한 {INQUIRY_BACKUP_MAX_BYTES // 1024}KB")
+    threading.Thread(target=inquiry_backup_loop, daemon=True, name="seonsim-inq-backup").start()
+
+
+# ---------------------------------------------------------------- v47: 로그 2MB 자동 자르기
+
+def _tail_lines_bytes(path: Path, keep_lines: int) -> bytes:
+    """파일 끝에서 최근 keep_lines 줄만 읽는다 (inode 유지를 위해 in-place 로 다시 쓰려고)."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        window = 256 * 1024
+        while True:
+            start = max(0, size - window)
+            f.seek(start)
+            data = f.read(size - start)
+            lines = data.splitlines(keepends=True)
+            if start > 0 and lines:
+                lines = lines[1:]  # 창 앞이 잘린 첫 줄은 버린다
+            if len(lines) >= keep_lines or start == 0:
+                return b"".join(lines[-keep_lines:])
+            window *= 2
+
+
+def rotate_logs_once(base_dir: Path | None = None, max_bytes: int | None = None,
+                     keep_lines: int | None = None) -> dict:
+    """BASE_DIR 의 모든 *.log 를 점검해 2MB 초과한 파일만 최근 500줄로 in-place 자른다.
+
+    · 2MB 이하 파일은 열지도 않는다 (발열·용량 0).
+    · r+b 로 같은 inode 에 덮어쓰고 truncate → nohup 리다이렉트(>>)로 열려 있는 파일도 끊기지 않는다.
+    """
+    base = Path(base_dir) if base_dir is not None else BASE_DIR
+    max_bytes = LOG_ROTATE_MAX_BYTES if max_bytes is None else int(max_bytes)
+    keep_lines = LOG_ROTATE_KEEP_LINES if keep_lines is None else int(keep_lines)
+    rotated: list[str] = []
+    with _log_rotate_lock:
+        try:
+            logs = sorted(p for p in base.glob("*.log") if p.is_file())
+        except OSError:
+            logs = []
+        for lp in logs:
+            try:
+                size = lp.stat().st_size
+                if size <= max_bytes:
+                    continue
+                kept = _tail_lines_bytes(lp, keep_lines)
+                with open(lp, "r+b") as f:
+                    f.seek(0)
+                    f.write(kept)
+                    f.truncate()
+                    f.flush()
+                    try:
+                        os.fsync(f.fileno())
+                    except OSError:
+                        pass
+                rotated.append(lp.name)
+                print(f"[로그정리] {lp.name} {round(size / 1048576, 2)}MB → 최근 {keep_lines}줄만 유지", flush=True)
+            except OSError as exc:
+                print(f"[로그정리] {lp.name} 자르기 실패: {exc}", flush=True)
+        total_bytes = 0
+        for lp in logs:
+            try:
+                total_bytes += lp.stat().st_size
+            except OSError:
+                pass
+        prev = _read_small_json(LOG_ROTATE_STATE_FILE, {})
+        if not isinstance(prev, dict):
+            prev = {}
+        state = {
+            "last_check_at": _now_kst_iso(),
+            "rotated_count": len(rotated),
+            "last_rotated_files": rotated,
+            "total_rotated": int(prev.get("total_rotated") or 0) + len(rotated),
+            "total_log_mb": round(total_bytes / 1048576, 2),
+        }
+        try:
+            _write_small_json(LOG_ROTATE_STATE_FILE, state)
+        except OSError:
+            pass
+    return state
+
+
+def log_rotate_status() -> dict:
+    """v47: GET /status 용 로그 정리 요약 (가벼운 stat 만)."""
+    st = _read_small_json(LOG_ROTATE_STATE_FILE, {})
+    if not isinstance(st, dict):
+        st = {}
+    total = 0
+    try:
+        for lp in BASE_DIR.glob("*.log"):
+            try:
+                total += lp.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return {
+        "last_check_at": st.get("last_check_at") or "",
+        "rotated_count": int(st.get("rotated_count") or 0),
+        "last_rotated_files": list(st.get("last_rotated_files") or []),
+        "total_rotated": int(st.get("total_rotated") or 0),
+        "total_log_mb": round(total / 1048576, 2),
+        "max_mb": round(LOG_ROTATE_MAX_BYTES / 1048576, 1),
+        "keep_lines": LOG_ROTATE_KEEP_LINES,
+        "interval_sec": LOG_ROTATE_INTERVAL_SECONDS,
+    }
+
+
+def log_rotate_loop() -> None:
+    time.sleep(2)
+    while True:
+        try:
+            rotate_logs_once()
+        except Exception as exc:  # noqa: BLE001 — 로그 정리 오류가 패널을 막지 않게
+            print(f"[로그정리] 오류: {exc}")
+        time.sleep(LOG_ROTATE_INTERVAL_SECONDS)
+
+
+def start_log_rotate() -> None:
+    if os.environ.get("SEONSIM_LOG_ROTATE", "1") == "0":
+        print("[로그정리] 로그 자동 자르기 꺼짐 (SEONSIM_LOG_ROTATE=0)")
+        return
+    print(f"[로그정리] 로그 2MB 초과 시 최근 {LOG_ROTATE_KEEP_LINES}줄만 유지 · 기동 1회 + "
+          f"{LOG_ROTATE_INTERVAL_SECONDS // 3600}시간마다")
+    threading.Thread(target=log_rotate_loop, daemon=True, name="seonsim-log-rotate").start()
 
 
 class PanelServer(ThreadingHTTPServer):
@@ -5260,6 +6249,13 @@ if __name__ == "__main__":
     if not _pid_ok:
         print("[잠금] bot_panel 이 이미 다른 곳에서 실행 중 — 중복 실행을 종료합니다 (exit 0)")
         sys.exit(0)
+    try:
+        # v47: 업데이트로 막 exec 된 경우 — 검증 시작(30초) 또는 연속 기동 실패 시 자동 롤백
+        _rb_boot = update_rollback_on_boot()
+        if _rb_boot.get("action") not in ("none", "already_verified"):
+            print(f"[업데이트] 기동 검증: {_rb_boot.get('action')}")
+    except Exception as exc:  # noqa: BLE001 — 검증 오류가 기동을 막지 않게
+        print(f"[업데이트] 기동 검증 오류: {exc}")
     ensure_blog_default()
     ensure_reels_default()
     ensure_stability_artifacts()   # v45: supervisor.sh · Termux:Boot 부팅 스크립트 배치
@@ -5278,4 +6274,8 @@ if __name__ == "__main__":
     start_battery_watcher()        # v45: 배터리 온도 가벼운 경고 (termux-battery-status 있을 때만)
     start_health_probe()           # v45: /health 반죽음 자가 점검 (감독 중일 때만 재시작)
     start_stability_loop()         # v45: 고아 프로세스 · 임시 정리 · 주간 리프레시
-    PanelServer(("0.0.0.0", PORT), Handler).serve_forever()
+    start_log_rotate()             # v47: 기동 1회 + 6시간마다 2MB 넘은 *.log 를 최근 500줄로 in-place 자르기
+    start_inquiry_backup()         # v47: 문의·예약 텍스트 하루 1회/변경 시 백업 (사진 제외)
+    _srv = PanelServer(("0.0.0.0", PORT), Handler)
+    _panel_serving = True
+    _srv.serve_forever()
