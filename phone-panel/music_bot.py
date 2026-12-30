@@ -263,6 +263,17 @@ YTDLP_UPDATE_COOLDOWN_SEC = 6 * 60 * 60   # yt-dlp 자동 업데이트 최소 �
 YTDLP_UPDATE_TIMEOUT_SEC = 90
 AGENT_NOTICE_COOLDOWN_SEC = 6 * 60 * 60   # #에이전트 알림 최소 간격 6시간
 
+# v41: 마지막으로 성공한 유튜브 클라이언트 (메모리 캐시)
+_LAST_GOOD_CLIENT: Optional[str] = None
+_LAST_GOOD_CLIENT_LOADED: bool = False
+
+# v44: 유튜브 차단 시 자동 복구 + '마음의 숲' 실제 다운로드 자가 테스트
+AUTO_RECOVERY_TEST_QUERY = "마음의 숲"
+AUTO_RECOVERY_SUCCESS_TEXT = "✔️유튜브 자동복구 완료"
+AUTO_RECOVERY_TEST_MIN_BYTES = 50 * 1024      # 테스트 파일이 이보다 커야 정상 음원으로 본다
+AUTO_RECOVERY_BLOCK_COOLDOWN_SEC = 5 * 60     # 연속 차단 시 pip 강제 업데이트 최소 간격 5분
+AUTO_RECOVERY_RETRY_DELAYS_SEC = (10.0, 110.0, 180.0)   # 누적 10초 → 2분 → 5분
+
 DEFAULT_VOLUME = 70           # 0 ~ 100
 MAX_VOLUME = 100
 IDLE_TIMEOUT_SEC = 300        # 재생이 없으면 자동 퇴장까지 기다리는 시간 (5분)
@@ -696,6 +707,19 @@ def _remember_good_client(client: str) -> None:
     _write_json_file(_client_state_path(), {"client": client, "saved_at": int(time.time())})
 
 
+def _reset_remembered_client() -> None:
+    """기억해 둔 마지막 성공 클라이언트를 지운다 (차단 시 첫 클라이언트부터 다시 시도)."""
+    global _LAST_GOOD_CLIENT, _LAST_GOOD_CLIENT_LOADED
+    _LAST_GOOD_CLIENT = None
+    _LAST_GOOD_CLIENT_LOADED = True
+    try:
+        path = _client_state_path()
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def ordered_client_profiles(preferred_client: Optional[str] = None) -> List[str]:
     """마지막으로 성공한 클라이언트를 맨 앞에 둔 클라이언트 시도 순서."""
     if preferred_client is None:
@@ -928,6 +952,26 @@ def _maybe_auto_update_ytdlp(
     return False, f"이미 최신 yt-dlp ({old_ver})"
 
 
+def _force_update_ytdlp_for_recovery(
+    now: Optional[float] = None, runner=None
+) -> Tuple[bool, str]:
+    """차단 감지 자동복구용 yt-dlp 강제 업데이트 (연속 차단 시 5분 쿨다운)."""
+    now_ts = time.time() if now is None else float(now)
+    state = _read_update_state()
+    try:
+        last = float(state.get("last_recovery_attempt_ts") or 0.0)
+    except (TypeError, ValueError):
+        last = 0.0
+    if last and (now_ts - last) < AUTO_RECOVERY_BLOCK_COOLDOWN_SEC:
+        remain = int(AUTO_RECOVERY_BLOCK_COOLDOWN_SEC - (now_ts - last))
+        return False, f"자동복구 업데이트 쿨다운 중({remain}초 남음)"
+    state["last_recovery_attempt_ts"] = now_ts
+    _write_update_state(state)
+    return _maybe_auto_update_ytdlp(
+        "유튜브 차단 감지 자동복구", force=True, runner=runner, now=now_ts
+    )
+
+
 def _read_agent_webhook() -> str:
     """로컬 agent_webhook.txt 에서 #에이전트 웹훅 주소를 읽는다 (주소는 코드에 절대 박지 않음)."""
     try:
@@ -999,6 +1043,29 @@ def fetch_oembed_track(video_id: str, requester: str = "") -> Optional[Track]:
         requester=requester,
         thumbnail=data.get("thumbnail_url") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
         uploader=data.get("author_name") or "",
+    )
+
+
+def _is_youtube_block_error(exc: object) -> bool:
+    """유튜브 차단(403·로봇 확인·음원 형식 없음)으로 실패한 오류인지."""
+    parts = [str(exc or "")]
+    for attr in ("raw", "message"):
+        value = getattr(exc, attr, None)
+        if value:
+            parts.append(str(value))
+    text = " | ".join(parts)
+    low = text.lower()
+    if _is_bot_check_error(text) or _is_403_error(text):
+        return True
+    if "로봇" in text:
+        return True
+    return any(
+        p in low
+        for p in (
+            "requested format is not available",
+            "no video formats found",
+            "no playable audio",
+        )
     )
 
 
@@ -1556,6 +1623,60 @@ def download_audio_track(track: Track) -> Tuple[str, dict]:
             f"— 클라이언트 {len(tried)}개 자동 우회 후 막힘 ({shorten(track.title, 40)})",
         )
     raise TrackError(_build_download_error_message(track, last_exc, tried, ytdlp_note), str(last_exc))
+
+
+def _run_auto_recovery_self_test(query: str = AUTO_RECOVERY_TEST_QUERY) -> bool:
+    """실제 검색·다운로드 경로로 자가 테스트 곡을 내려받아 파일 크기를 확인하고 즉시 지운다.
+    음성 채널·대기열은 건드리지 않는다. 1순위가 막히면 검색 대체 후보까지 확인한다."""
+    tracks: List[Track] = []
+    try:
+        tracks = resolve_play_tracks(query, requester="자동복구", max_tracks=1)
+        if not tracks:
+            logger.warning("[자동복구] '%s' 검색 결과 없음", query)
+            return False
+        primary = tracks[0]
+        candidates = [primary] + list(getattr(primary, "alternates", []) or [])
+        for track in candidates:
+            local_path: Optional[str] = None
+            try:
+                local_path, _info = download_audio_track(track)
+                track.local_path = local_path
+                try:
+                    size = (
+                        os.path.getsize(local_path)
+                        if (local_path and os.path.isfile(local_path))
+                        else 0
+                    )
+                except OSError:
+                    size = 0
+                if size > AUTO_RECOVERY_TEST_MIN_BYTES:
+                    logger.info("[자동복구] '%s' 다운로드 자가 테스트 성공 (%d bytes)", query, size)
+                    return True
+                logger.warning(
+                    "[자동복구] '%s' 테스트 파일이 너무 작음 (%d bytes)", query, size
+                )
+            except TrackError as exc:
+                first = (exc.message or "").splitlines()[0] if exc.message else ""
+                logger.warning("[자동복구] '%s' 자가 테스트 실패: %s", query, first or exc)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[자동복구] '%s' 자가 테스트 중 오류: %s", query, exc)
+            finally:
+                _cleanup_track_file(track)
+                if local_path:
+                    remove_cached_file(local_path)
+        return False
+    except TrackError as exc:
+        first = (exc.message or "").splitlines()[0] if exc.message else ""
+        logger.warning("[자동복구] '%s' 자가 테스트 실패: %s", query, first or exc)
+        return False
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[자동복구] '%s' 자가 테스트 중 오류: %s", query, exc)
+        return False
+    finally:
+        for tr in tracks:
+            _cleanup_track_file(tr)
+            for alt in getattr(tr, "alternates", []) or []:
+                _cleanup_track_file(alt)
 
 
 class _FFmpegLogSink:
@@ -3001,6 +3122,10 @@ class MusicBot(discord.Client):
         self.ffmpeg_path: Optional[str] = find_ffmpeg()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._monitor_task: Optional[asyncio.Task] = None
+        # v44: 차단 시 자동 복구 + '마음의 숲' 자가 테스트 (중복 실행 방지)
+        self._auto_recovery_running: bool = False
+        self._auto_recovery_task: Optional[asyncio.Task] = None
+        self._auto_recovery_channel = None
 
     # ---------- 수명주기 ----------
 
@@ -3029,6 +3154,8 @@ class MusicBot(discord.Client):
             pass
 
     async def close(self) -> None:
+        if self._auto_recovery_task is not None:
+            self._auto_recovery_task.cancel()
         if self._monitor_task is not None:
             self._monitor_task.cancel()
         for guild in list(self.guilds):
@@ -3293,6 +3420,9 @@ class MusicBot(discord.Client):
                     player,
                     f"⚠️ **{shorten(track.title, 50)}** 곡을 재생하지 못했어요.\n{exc.message}",
                 )
+                # v44: 유튜브 차단(403·로봇 확인)이면 수동 명령 없이 자동복구 백그라운드 시작
+                if _is_youtube_block_error(exc):
+                    self._start_auto_recovery(player.text_channel)
                 track = player.next_track(finished=False)
             except VoiceConnectionError as exc:
                 logger.warning("음성 연결 실패: %s", exc)
@@ -3570,10 +3700,14 @@ class MusicBot(discord.Client):
             )
         except TrackError as exc:
             await message.channel.send(f"⚠️ {exc.message}")
+            if _is_youtube_block_error(exc):
+                self._start_auto_recovery(message.channel)
             return
         except Exception as exc:  # noqa: BLE001
             logger.exception("검색/추출 실패")
             await message.channel.send(f"⚠️ {humanize_ytdlp_error(exc)}")
+            if _is_youtube_block_error(exc):
+                self._start_auto_recovery(message.channel)
             return
 
         if not tracks:
@@ -3595,6 +3729,91 @@ class MusicBot(discord.Client):
                     f"➕ 재생목록 {len(tracks)}곡을 대기열에 추가했어요. "
                     f"(대기열 총 {len(player.queue)}곡)"
                 )
+
+    # ---------- 자동 복구 + '마음의 숲' 자가 테스트 (v44) ----------
+
+    def _start_auto_recovery(self, channel) -> Optional[asyncio.Task]:
+        """차단 실패 시 자동 복구 백그라운드 작업을 1개만 띄운다 (중복 실행 방지)."""
+        if channel is None:
+            return None
+        existing = self._auto_recovery_task
+        if self._auto_recovery_running or (existing is not None and not existing.done()):
+            # 이미 복구 중이면 새로 띄우지 않고, 완료 알림은 가장 최근 차단 채널로 보낸다
+            self._auto_recovery_channel = channel
+            return existing
+        self._auto_recovery_running = True
+        self._auto_recovery_channel = channel
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._auto_recovery_running = False
+            return None
+        task = loop.create_task(self._auto_recover_and_test(channel))
+        self._auto_recovery_task = task
+        task.add_done_callback(_log_background_error)
+        return task
+
+    async def _auto_recover_and_test(self, channel) -> bool:
+        """차단 감지 → 클라이언트 기억 초기화·yt-dlp 강제 업데이트 → ~10초/2분/5분에
+        '마음의 숲' 실제 다운로드 자가 테스트. 성공했을 때만 '✔️유튜브 자동복구 완료'를 보낸다."""
+        loop = asyncio.get_running_loop()
+        try:
+            try:
+                _reset_remembered_client()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[자동복구] 클라이언트 기억 초기화 실패: %s", exc)
+            try:
+                _updated, detail = await loop.run_in_executor(
+                    None, _force_update_ytdlp_for_recovery
+                )
+                logger.info("[자동복구] yt-dlp 업데이트 결과: %s", detail)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[자동복구] yt-dlp 업데이트 오류: %s", exc)
+
+            attempts = len(AUTO_RECOVERY_RETRY_DELAYS_SEC)
+            for attempt, delay in enumerate(AUTO_RECOVERY_RETRY_DELAYS_SEC, start=1):
+                await asyncio.sleep(delay)
+                try:
+                    ok = await loop.run_in_executor(None, _run_auto_recovery_self_test)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[자동복구] '%s' 테스트 오류 (시도 %d/%d): %s",
+                        AUTO_RECOVERY_TEST_QUERY, attempt, attempts, exc,
+                    )
+                    ok = False
+                if ok:
+                    logger.info(
+                        "[자동복구] '%s' 다운로드 테스트 성공 (시도 %d/%d) → 완료 알림",
+                        AUTO_RECOVERY_TEST_QUERY, attempt, attempts,
+                    )
+                    target = self._auto_recovery_channel or channel
+                    try:
+                        await target.send(AUTO_RECOVERY_SUCCESS_TEXT)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[자동복구] 완료 알림 전송 실패: %s", exc)
+                    return True
+                logger.warning(
+                    "[자동복구] '%s' 테스트 실패 (시도 %d/%d)",
+                    AUTO_RECOVERY_TEST_QUERY, attempt, attempts,
+                )
+
+            logger.warning(
+                "[자동복구] 5분 내 '%s' 테스트 %d회 모두 실패 — 완료 알림 없음",
+                AUTO_RECOVERY_TEST_QUERY, attempts,
+            )
+            try:
+                await loop.run_in_executor(
+                    None,
+                    _notify_agent_webhook,
+                    "recover_failed",
+                    f"⚠️ [선심봇] 유튜브 자동복구 실패 — '{AUTO_RECOVERY_TEST_QUERY}' 테스트 {attempts}회 모두 막힘",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[자동복구] 실패 알림 오류: %s", exc)
+            return False
+        finally:
+            self._auto_recovery_running = False
+            self._auto_recovery_task = None
 
     # ---------- 명령어: 멜론 차트 ----------
 
