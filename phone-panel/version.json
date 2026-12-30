@@ -1,10 +1,7 @@
 {
- "version": 45,
- "notes": "v45 안정성 팩: 감독 루프(supervisor.sh·과열 방지 재시작) · 연속 오류 차단기(야후 429/403 5→15→30분, 블로그 순위 30분→2시간) · Termux:Boot 부팅 자동 시작 · 배터리 40°C 경고 · 고아 ffmpeg/yt-dlp 정리 · 임시 음원 찌꺼기 정리 · 일요일 새벽 주간 클린 리프레시 · /health 반죽음 자가 점검 · PID 락(중복 실행 방지)",
+ "version": 46,
+ "notes": "v46 터널 자동 재연결 + 새 주소 자동 동기화: cloudflared 자동 재연결 Watchdog(30초 주기 · 인터넷 확인 후에만 판정 · 프로세스 사망/3회 연속 /health 실패 시 재시작 · 90초 유예 · 30→60→120→300초 백오프) · 새 주소 Google Form 자동 보고(PIN 원문 없이 sig 해시만) · 세대 카운터로 옛 로그 스레드 차단 · /status cf_watchdog 추가",
  "files": [
-  "check.py",
-  "rsi_loop.py",
-  "bot_panel.py",
-  "music_bot.py"
+  "bot_panel.py"
  ]
 }

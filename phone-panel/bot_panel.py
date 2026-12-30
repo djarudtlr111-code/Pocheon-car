@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import base64
 import gzip
+import hashlib
 import json
 import html
 import math
@@ -20,7 +21,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import check
 
@@ -41,6 +42,7 @@ CF_LOG = BASE_DIR / "cf.log"
 CF_TOKEN_FILE = BASE_DIR / "cf_token.txt"
 CF_LAST_FILE = BASE_DIR / "cf_last_url.txt"
 CF_PID_FILE = BASE_DIR / "cf.pid"
+CF_REPORTED_FILE = BASE_DIR / "cf_reported_url.txt"   # v46: 마지막으로 Google Form 에 보고한 터널 주소
 NEXON_KEY_FILE = BASE_DIR / "nexon_api_key.txt"
 STATE_FILE = BASE_DIR / "panel_state.json"
 BLOG_STATE_FILE = BASE_DIR / "blog_state.json"
@@ -513,9 +515,17 @@ def stop_proc(key: str) -> tuple[bool, str]:
         _watchdog_state["paused_until"][key] = 0.0
         _watchdog_state["fast_failures"][key] = 0
         _watchdog_state["started_at"][key] = None
+    if key == "cf":
+        # v46: 사용자가 리모컨으로 터널을 직접 끈 것 → cf watchdog 는 다시 켜지 않는다
+        _set_want("cf", False)
+        with _cf_wd_lock:
+            _cf_wd["fail_streak"] = 0
+            _cf_wd["backoff_step"] = 0
+            _cf_wd["next_restart_mono"] = 0.0
+            _cf_wd["tunnel_started_mono"] = 0.0
     p = _procs.get(key)
     if not is_running(key):
-        if key in WATCHDOG_LABELS:
+        if key in WATCHDOG_LABELS or key == "cf":
             _save_panel_state()
         return True, "이미 꺼져 있음"
     if p is not None and p.poll() is None:
@@ -549,9 +559,10 @@ def stop_proc(key: str) -> tuple[bool, str]:
                     pass
     _procs[key] = None
     if key == "cf":
-        global _tunnel_url
+        global _tunnel_url, _cf_generation
         with _tunnel_lock:
             _tunnel_url = ""
+            _cf_generation += 1
         try:
             CF_PID_FILE.unlink(missing_ok=True)
         except OSError:
@@ -621,11 +632,429 @@ def notify_new_tunnel_url(url: str) -> None:
         print(f"[cf] 새 주소 디코 알림 실패: {exc}")
 
 
-def _watch_cf_log() -> None:
+# ---------------------------------------------------------------- v46: cloudflared 자동 재연결 Watchdog
+#  Wi-Fi·공유기 재시작으로 cloudflared 가 죽거나 Error 1033(프로세스는 살아 있는데 터널만 죽음)이 돼도
+#  사용자가 공기계를 만질 필요 없이 자동으로 다시 연결하고 새 주소를 Google Form 으로 자동 보고한다.
+
+try:
+    CF_WATCHDOG_INTERVAL_SECONDS = max(5, int(os.environ.get("SEONSIM_CF_WATCHDOG_SECONDS", "30") or 30))
+except ValueError:
+    CF_WATCHDOG_INTERVAL_SECONDS = 30
+try:
+    CF_HEALTH_FAIL_THRESHOLD = max(1, int(os.environ.get("SEONSIM_CF_HEALTH_FAILS", "3") or 3))
+except ValueError:
+    CF_HEALTH_FAIL_THRESHOLD = 3
+try:
+    CF_GRACE_SECONDS = max(0.0, float(os.environ.get("SEONSIM_CF_GRACE_SECONDS", "90") or 90))
+except ValueError:
+    CF_GRACE_SECONDS = 90.0
+CF_INTERNET_TIMEOUT = 5.0
+CF_HEALTH_TIMEOUT = 8.0
+CF_RESTART_BACKOFF_STEPS = (30, 60, 120, 300)   # 재시작 백오프(초) — /health 성공 시 초기화
+CF_REPORT_RETRY_SECONDS = 300                   # Google Form 보고 실패 시 5분 뒤 재시도
+CF_REPORT_TIMEOUT = 15.0
+CF_INTERNET_TRACE_URLS = (
+    "https://www.cloudflare.com/cdn-cgi/trace",
+    "https://1.1.1.1/cdn-cgi/trace",
+)
+CF_URL_RE = re.compile(r"^https://[a-z0-9-]+\.trycloudflare\.com$")
+# 무료 Google Form(관리자 메모 보관 폼) — admin/index.html 의 메모 스크립트와 같은 폼·항목
+CF_FORM_RESPONSE_URL = (
+    "https://docs.google.com/forms/d/e/"
+    "1FAIpQLSfh402_F9blK1B7JtRe81zPSYbuaI-nN2ANp9fI2T7n7TCO3w/formResponse"
+)
+CF_FORM_ENTRY_ACT = "entry.870925923"   # 구분(추가/삭제)
+CF_FORM_ENTRY_ID = "entry.956834861"    # 번호
+CF_FORM_ENTRY_TXT = "entry.639609122"   # 내용
+
+_cf_generation = 0                      # start_tunnel 재호출 때마다 +1 → 옛 _watch_cf_log 무효화
+_cf_wd_lock = threading.Lock()
+_cf_wd = {
+    "restarts": 0,
+    "fail_streak": 0,
+    "backoff_step": 0,
+    "next_restart_mono": 0.0,
+    "tunnel_started_mono": 0.0,
+    "next_report_retry_mono": 0.0,
+    "last_restart_at": None,
+    "last_health_ok_at": None,
+    "last_health_fail_at": None,
+    "last_url": "",
+    "last_report_status": "",
+    "last_report_at": None,
+    "last_report_url": "",
+    "last_check_at": None,
+    "internet_ok": None,
+    "last_action": "",
+}
+
+
+def _get_tunnel_url() -> str:
+    with _tunnel_lock:
+        return _tunnel_url
+
+
+def _cf_want_enabled() -> bool:
+    """사용자가 터널을 켜 둔 상태인지 — want_cf(또는 예전 state['cf']) 나 고정 도메인 토큰이 있으면 True."""
+    if get_cf_token():
+        return True
+    try:
+        return bool(get_want("cf"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _terminate_cf_process() -> None:
+    """살아 있는 cloudflared 를 깔끔히 종료한다 (panel_state 의 켜짐 의도 want_cf 는 건드리지 않는다)."""
+    global _tunnel_url, _cf_generation
+    p = _procs.get("cf")
+    if p is not None and p.poll() is None:
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            p.wait(timeout=4)
+        except Exception:  # noqa: BLE001
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                p.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
+    _procs["cf"] = None
+    pid = _read_cf_pid()
+    if pid > 0 and _pid_alive(pid, "cloudflared"):
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except Exception:  # noqa: BLE001
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except Exception:  # noqa: BLE001
+                pass
+        for _ in range(25):
+            if not _pid_alive(pid, "cloudflared"):
+                break
+            time.sleep(0.1)
+        if _pid_alive(pid, "cloudflared"):
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except Exception:  # noqa: BLE001
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:  # noqa: BLE001
+                    pass
+    with _tunnel_lock:
+        _tunnel_url = ""
+        _cf_generation += 1
+    try:
+        CF_PID_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _do_cf_restart(reason: str) -> tuple[bool, str]:
+    """cloudflared 를 종료하고 start_tunnel() 로 새로 띄운다. (재시작 횟수·백오프 기록은 호출부에서)"""
+    print(f"[cf-watchdog] cloudflared 재시작 ({reason})", flush=True)
+    _terminate_cf_process()
+    return start_tunnel()
+
+
+def _cf_mark_restart(now: float, ok: bool = True) -> None:
+    """재시작 1회를 기록하고 다음 재시작 허용 시각을 백오프(30→60→120→300초)로 미룬다."""
+    with _cf_wd_lock:
+        step = int(_cf_wd.get("backoff_step") or 0)
+        wait = CF_RESTART_BACKOFF_STEPS[min(step, len(CF_RESTART_BACKOFF_STEPS) - 1)]
+        _cf_wd["next_restart_mono"] = float(now) + wait
+        _cf_wd["backoff_step"] = min(step + 1, len(CF_RESTART_BACKOFF_STEPS) - 1)
+        _cf_wd["fail_streak"] = 0
+        if ok:
+            _cf_wd["restarts"] = int(_cf_wd.get("restarts") or 0) + 1
+            _cf_wd["last_restart_at"] = _now_kst_iso()
+            _cf_wd["tunnel_started_mono"] = float(now)
+
+
+def _internet_reachable(timeout: float = CF_INTERNET_TIMEOUT) -> bool:
+    """바깥 인터넷이 실제로 살아 있는지 아주 가볍게 확인한다 (Cloudflare trace)."""
+    for url in CF_INTERNET_TRACE_URLS:
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "pocheon-cf-watchdog/1.0",
+                "Cache-Control": "no-cache",
+                "Accept-Encoding": "identity",
+            })
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = int(getattr(resp, "status", 200) or 200)
+                resp.read(512)
+                if status == 200:
+                    return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _cf_health_ok(url: str, timeout: float = CF_HEALTH_TIMEOUT) -> bool:
+    """현재 알려진 임시 터널 주소로 /health 를 찔러 본다. HTTP 200 이 아니면 실패(530=Error 1033 등)."""
+    url = _normalize_cf_url(url)
+    if not CF_URL_RE.match(url):
+        return False
+    try:
+        req = urllib.request.Request(url + "/health", headers={
+            "User-Agent": "pocheon-cf-watchdog/1.0",
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "Cache-Control": "no-cache",
+        })
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            raw = resp.read(4096)
+            if status != 200:
+                return False
+        try:
+            data = json.loads(raw.decode("utf-8", "replace"))
+            if isinstance(data, dict) and data.get("ok") is False:
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cf_read_reported_url() -> str:
+    try:
+        if CF_REPORTED_FILE.exists():
+            return _normalize_cf_url(CF_REPORTED_FILE.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    return ""
+
+
+def _cf_report_payload(url: str) -> dict:
+    """Google Form 으로 보낼 cf_tunnel payload. PIN 원문은 절대 넣지 않고 단방향 해시(sig)만 보낸다."""
+    url = _normalize_cf_url(url)
+    pin = get_pin()
+    sig = hashlib.sha256((pin + "|" + url).encode("utf-8")).hexdigest()[:16]
+    return {"op": "cf_tunnel", "url": url, "ts": _now_kst_iso(), "sig": sig}
+
+
+def _cf_report_url(url: str, timeout: float = CF_REPORT_TIMEOUT) -> tuple[bool, str]:
+    """새 터널 주소를 무료 Google Form 으로 1회 보고한다. 실패해도 예외를 삼킨다 (서버를 절대 막지 않게)."""
+    url = _normalize_cf_url(url)
+    if not CF_URL_RE.match(url):
+        return False, "invalid_url"
+    body = urlencode({
+        CF_FORM_ENTRY_ACT: "추가",
+        CF_FORM_ENTRY_ID: "cf_tunnel",
+        CF_FORM_ENTRY_TXT: json.dumps(_cf_report_payload(url), ensure_ascii=False, separators=(",", ":")),
+    }).encode("utf-8")
+    req = urllib.request.Request(CF_FORM_RESPONSE_URL, data=body, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 10) PocheonPanelReport/1.0",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            resp.read(2048)
+        if 200 <= status < 400:
+            try:
+                CF_REPORTED_FILE.write_text(url, encoding="utf-8")
+            except OSError:
+                pass
+            return True, "ok"
+        return False, f"fail: HTTP {status}"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"fail: {str(exc)[:120]}"
+
+
+def cf_watchdog_tick(now=None, *, want_fn=None, internet_fn=None, running_fn=None,
+                     named_fn=None, url_fn=None, health_fn=None, restart_fn=None,
+                     report_fn=None, reported_fn=None) -> dict:
+    """v46: cloudflared 자동 재연결 점검 1회.
+
+    1) 인터넷이 실제로 살아 있을 때만 장애로 판정한다 (공유기 꺼진 동안 재시작·알림 폭주 방지).
+    2) 프로세스가 죽었으면 재시작, 살아 있어도 임시 터널 /health 가 3회 연속 실패하면 반죽음으로 보고 재시작.
+    3) 새 터널을 띄운 직후 90초 유예 동안은 절대 죽이지 않는다.
+    4) 재시작은 30→60→120→300초 백오프, /health 성공 시 초기화.
+    5) 아직 보고하지 않은 새 주소는 Google Form 으로 1회 보고(실패 시 5분 뒤 재시도).
+    """
+    now = time.monotonic() if now is None else float(now)
+    want_fn = want_fn or _cf_want_enabled
+    internet_fn = internet_fn or _internet_reachable
+    running_fn = running_fn or (lambda: is_running("cf"))
+    named_fn = named_fn or (lambda: bool(get_cf_token()))
+    url_fn = url_fn or _get_tunnel_url
+    health_fn = health_fn or _cf_health_ok
+    restart_fn = restart_fn or _do_cf_restart
+    report_fn = report_fn or _cf_report_url
+    reported_fn = reported_fn or _cf_read_reported_url
+
+    with _cf_wd_lock:
+        _cf_wd["last_check_at"] = _now_kst_iso()
+    if not bool(want_fn()):
+        with _cf_wd_lock:
+            _cf_wd["last_action"] = "disabled"
+        return {"action": "disabled"}
+
+    # 1) 인터넷 먼저 — 공유기가 꺼져 있으면 아무것도 하지 않는다
+    if not bool(internet_fn()):
+        with _cf_wd_lock:
+            _cf_wd["internet_ok"] = False
+            _cf_wd["last_action"] = "no_internet"
+        return {"action": "no_internet"}
+    with _cf_wd_lock:
+        _cf_wd["internet_ok"] = True
+
+    # 2) 새 주소 Google Form 보고 (아직 보고 안 한 주소일 때만 · 실패 5분 뒤 재시도)
+    url = _normalize_cf_url(url_fn() or "")
+    if url and CF_URL_RE.match(url) and url != _normalize_cf_url(reported_fn() or ""):
+        with _cf_wd_lock:
+            retry_at = float(_cf_wd.get("next_report_retry_mono") or 0.0)
+        if now >= retry_at:
+            ok, status = report_fn(url)
+            ok = bool(ok)
+            with _cf_wd_lock:
+                _cf_wd["last_report_status"] = "ok" if ok else str(status or "fail")
+                _cf_wd["last_report_at"] = _now_kst_iso()
+                if ok:
+                    _cf_wd["last_report_url"] = url
+                    _cf_wd["next_report_retry_mono"] = 0.0
+                else:
+                    _cf_wd["next_report_retry_mono"] = now + CF_REPORT_RETRY_SECONDS
+
+    # 3) 프로세스가 죽었는가 → 인터넷이 살아 있으니 재시작 대상
+    if not bool(running_fn()):
+        with _cf_wd_lock:
+            retry_at = float(_cf_wd.get("next_restart_mono") or 0.0)
+        if now < retry_at:
+            with _cf_wd_lock:
+                _cf_wd["last_action"] = "backoff_wait"
+            return {"action": "backoff_wait", "reason": "process_dead",
+                    "wait_sec": round(retry_at - now, 1)}
+        ok, msg = restart_fn("process_dead")
+        ok = bool(ok)
+        _cf_mark_restart(now, ok)
+        with _cf_wd_lock:
+            _cf_wd["last_action"] = "restart_process_dead" if ok else "restart_failed"
+        return {"action": "restart_process_dead" if ok else "restart_failed",
+                "ok": ok, "message": msg}
+
+    # 4) Named Tunnel 은 주소가 고정이라 /health 반죽음 판정 대상이 아니다
+    if bool(named_fn()):
+        with _cf_wd_lock:
+            _cf_wd["fail_streak"] = 0
+            _cf_wd["tunnel_started_mono"] = 0.0
+            _cf_wd["last_action"] = "named_alive"
+        return {"action": "named_alive"}
+
+    # 5) 임시 터널: 새로 띄운 직후 90초 유예 (DNS 전파·연결 대기 존중)
+    with _cf_wd_lock:
+        started = float(_cf_wd.get("tunnel_started_mono") or 0.0)
+    if started > 0.0 and (now - started) < CF_GRACE_SECONDS:
+        with _cf_wd_lock:
+            _cf_wd["last_action"] = "grace"
+        return {"action": "grace", "remaining_sec": round(CF_GRACE_SECONDS - (now - started), 1)}
+
+    if not url:
+        with _cf_wd_lock:
+            _cf_wd["last_action"] = "waiting_url"
+        return {"action": "waiting_url"}
+
+    # 6) /health 확인 — 3회 연속 실패면 반죽음(Error 1033 등)으로 판정
+    if bool(health_fn(url)):
+        with _cf_wd_lock:
+            _cf_wd["fail_streak"] = 0
+            _cf_wd["backoff_step"] = 0
+            _cf_wd["next_restart_mono"] = 0.0
+            _cf_wd["last_health_ok_at"] = _now_kst_iso()
+            _cf_wd["last_url"] = url
+            _cf_wd["last_action"] = "health_ok"
+        return {"action": "health_ok", "url": url}
+
+    with _cf_wd_lock:
+        _cf_wd["fail_streak"] = int(_cf_wd.get("fail_streak") or 0) + 1
+        streak = _cf_wd["fail_streak"]
+        _cf_wd["last_health_fail_at"] = _now_kst_iso()
+        retry_at = float(_cf_wd.get("next_restart_mono") or 0.0)
+    if streak < CF_HEALTH_FAIL_THRESHOLD:
+        with _cf_wd_lock:
+            _cf_wd["last_action"] = "health_fail"
+        return {"action": "health_fail", "fail_streak": streak,
+                "threshold": CF_HEALTH_FAIL_THRESHOLD}
+    if now < retry_at:
+        with _cf_wd_lock:
+            _cf_wd["last_action"] = "backoff_wait"
+        return {"action": "backoff_wait", "reason": "health_unhealthy",
+                "fail_streak": streak, "wait_sec": round(retry_at - now, 1)}
+    ok, msg = restart_fn("health_unhealthy")
+    ok = bool(ok)
+    _cf_mark_restart(now, ok)
+    with _cf_wd_lock:
+        _cf_wd["last_action"] = "restart_unhealthy" if ok else "restart_failed"
+    return {"action": "restart_unhealthy" if ok else "restart_failed",
+            "ok": ok, "fail_streak": streak, "message": msg}
+
+
+def cf_watchdog_status() -> dict:
+    """GET /status 용 cf_watchdog 요약 (v46)."""
+    with _cf_wd_lock:
+        st = dict(_cf_wd)
+    with _tunnel_lock:
+        turl = _tunnel_url
+    step = int(st.get("backoff_step") or 0)
+    backoff_sec = CF_RESTART_BACKOFF_STEPS[min(step, len(CF_RESTART_BACKOFF_STEPS) - 1)]
+    return {
+        "enabled": _cf_want_enabled(),
+        "interval_sec": CF_WATCHDOG_INTERVAL_SECONDS,
+        "grace_sec": CF_GRACE_SECONDS,
+        "fail_threshold": CF_HEALTH_FAIL_THRESHOLD,
+        "restarts": int(st.get("restarts") or 0),
+        "fail_streak": int(st.get("fail_streak") or 0),
+        "backoff_sec": backoff_sec,
+        "last_restart_at": st.get("last_restart_at"),
+        "last_health_ok_at": st.get("last_health_ok_at"),
+        "last_health_fail_at": st.get("last_health_fail_at"),
+        "last_url": st.get("last_url") or turl or read_cf_last_url(),
+        "last_report_status": st.get("last_report_status") or "",
+        "last_report_at": st.get("last_report_at"),
+        "last_report_url": st.get("last_report_url") or "",
+        "last_check_at": st.get("last_check_at"),
+        "internet_ok": st.get("internet_ok"),
+        "last_action": st.get("last_action") or "",
+    }
+
+
+def cf_watchdog_loop() -> None:
+    time.sleep(5)
+    while True:
+        try:
+            cf_watchdog_tick()
+        except Exception as exc:  # noqa: BLE001 — watchdog 오류가 패널을 막지 않게
+            print(f"[cf-watchdog] 점검 오류: {exc}")
+        time.sleep(CF_WATCHDOG_INTERVAL_SECONDS)
+
+
+def start_cf_watchdog() -> None:
+    if os.environ.get("SEONSIM_CF_WATCHDOG", "1") == "0":
+        print("[cf-watchdog] 자동 재연결 감시 꺼짐 (SEONSIM_CF_WATCHDOG=0)")
+        return
+    print(f"[cf-watchdog] 자동 재연결 감시 시작 · {CF_WATCHDOG_INTERVAL_SECONDS}초마다 · "
+          f"유예 {int(CF_GRACE_SECONDS)}초 · /health 연속실패 {CF_HEALTH_FAIL_THRESHOLD}회 · "
+          f"백오프 {list(CF_RESTART_BACKOFF_STEPS)}초")
+    threading.Thread(target=cf_watchdog_loop, daemon=True, name="seonsim-cf-watchdog").start()
+
+
+def _watch_cf_log(gen=None, attempts: int = 90, interval: float = 0.5) -> None:
     global _tunnel_url
+    if gen is None:
+        gen = _cf_generation
     pat = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
     found = ""
-    for _ in range(90):
+    for _ in range(attempts):
+        if gen != _cf_generation:
+            return  # 더 새로운 터널 세대가 시작됨 → 옛 스레드는 아무것도 덮어쓰지 않는다
         if not is_running("cf"):
             break
         if CF_LOG.exists():
@@ -637,23 +1066,36 @@ def _watch_cf_log() -> None:
             if m:
                 found = m.group(0)
                 break
-        time.sleep(0.5)
+        time.sleep(interval)
     if not found:
         return
     with _tunnel_lock:
+        if gen != _cf_generation:
+            return
         _tunnel_url = found
+    with _cf_wd_lock:
+        _cf_wd["last_url"] = found
+    if gen != _cf_generation:
+        return
     notify_new_tunnel_url(found)
 
 
 def start_tunnel() -> tuple[bool, str]:
-    global _tunnel_url
+    global _tunnel_url, _cf_generation
     if is_running("cf"):
         with _tunnel_lock:
-            return True, _tunnel_url or "연결 중..."
+            u = _tunnel_url or "연결 중..."
+        _set_want("cf", True)
+        with _cf_wd_lock:
+            if not _cf_wd.get("tunnel_started_mono"):
+                _cf_wd["tunnel_started_mono"] = time.monotonic()
+        return True, u
     if not ensure_cloudflared():
         return False, "cloudflared 다운로드 실패"
     with _tunnel_lock:
         _tunnel_url = ""
+        _cf_generation += 1
+        gen = _cf_generation
     if CF_LOG.exists():
         CF_LOG.unlink(missing_ok=True)
     token = get_cf_token()
@@ -676,8 +1118,12 @@ def start_tunnel() -> tuple[bool, str]:
         CF_PID_FILE.write_text(str(_procs["cf"].pid), encoding="utf-8")
     except OSError:
         pass
+    _set_want("cf", True)
+    with _cf_wd_lock:
+        _cf_wd["tunnel_started_mono"] = time.monotonic()
+        _cf_wd["fail_streak"] = 0
     if not token:
-        threading.Thread(target=_watch_cf_log, daemon=True).start()
+        threading.Thread(target=_watch_cf_log, args=(gen,), daemon=True, name="seonsim-cf-log").start()
         _save_panel_state()
         return True, "외부 주소 여는 중..."
     _save_panel_state()
@@ -3295,6 +3741,7 @@ class Handler(BaseHTTPRequestHandler):
                 "version": get_local_version(),
                 "pin_guard": pin_guard_status(),
                 "watchdog": watchdog_status(),
+                "cf_watchdog": cf_watchdog_status(),
                 "tunnel_url": turl,
                 "pin_suffix": f"/?pin={pin}" if pin else "",
                 "rsi_config": cfg,
@@ -3765,7 +4212,7 @@ def _restore_state() -> None:
     if want_bot:
         ok, m = start_proc("bot")
         print(f"[자동시작] 선심봇: {m}")
-    if state.get("cf") or get_cf_token():
+    if get_want("cf") or state.get("cf") or get_cf_token():
         ok, m = start_tunnel()
         print(f"[자동시작] 외부 터널: {m}")
 
@@ -4827,6 +5274,7 @@ if __name__ == "__main__":
     start_blog_watcher()
     start_blog_rank_watcher()
     start_watchdog()
+    start_cf_watchdog()         # v46: cloudflared 자동 재연결 + 새 주소 Google Form 자동 보고
     start_battery_watcher()        # v45: 배터리 온도 가벼운 경고 (termux-battery-status 있을 때만)
     start_health_probe()           # v45: /health 반죽음 자가 점검 (감독 중일 때만 재시작)
     start_stability_loop()         # v45: 고아 프로세스 · 임시 정리 · 주간 리프레시
