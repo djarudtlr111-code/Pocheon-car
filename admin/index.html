@@ -4578,6 +4578,35 @@
 })();
 </script>
 
+<!-- ===== 관리 → 클립: 모바일은 클립 크리에이터 앱(nclipcreator://) 바로 실행, PC는 기존 웹 업로더 ===== -->
+<script>
+(function(){
+  var a = document.getElementById('mng-clip-link');
+  if (!a) return;
+  var ua = navigator.userAgent || '';
+  var isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(navigator.platform||'') && navigator.maxTouchPoints > 1);
+  var isMob = isIOS || /Android/i.test(ua);
+  if (!isMob) return;
+  var sub = a.querySelector('.mg-sub');
+  if (sub) sub.textContent = '클립 크리에이터 앱 열기';
+  a.removeAttribute('target');
+  a.setAttribute('href', 'nclipcreator://home?version=1');
+  // 앱 미설치 시 1.6초 뒤 스토어 이동 (visibilitychange로 앱 실행 감지 시 취소)
+  a.addEventListener('click', function(){
+    var t0 = Date.now();
+    var timer = setTimeout(function(){
+      if (document.visibilityState === 'visible' && Date.now() - t0 < 2400) {
+        window.location.href = isIOS
+          ? 'https://apps.apple.com/kr/app/id925205585'
+          : 'https://play.google.com/store/apps/details?id=com.nhn.android.naverplayer&hl=ko';
+      }
+    }, 1600);
+    var cancel = function(){ clearTimeout(timer); document.removeEventListener('visibilitychange', cancel); };
+    document.addEventListener('visibilitychange', cancel);
+  });
+})();
+</script>
+
 <!-- ===== v40: 공기계 서버 블로그 상위노출 숫자 (공개 GET /blog_rank · 실패 시 정적 숫자 유지) ===== -->
 <script>
 (function(){
