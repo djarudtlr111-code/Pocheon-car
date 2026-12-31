@@ -1,7 +1,7 @@
 {
- "version": 47,
- "notes": "v47 안정성 3종(발열·용량 거의 0): ① 업데이트 자동 롤백 — 적용 직전 직전 파일을 update_backup/ 1세대 백업(meta.json) · py_compile+샌드박스 import 2중 검사 · os.execv 뒤 30초 안에 로컬 /health 정상+메인 루프 생존 → verified, 실패/연속 기동 실패 시 직전 백업 자동 복원 + blocked_version 차단 + #에이전트 1회 알림 · 독립 기동 트랩(boot_trap.py) ② 문의·예약 하루 1회 텍스트 백업(사진 제외 · sha256 동일 시 전송 스킵 · KST 03:30~04:00 또는 24시간 경과/첫 기동 · 25KB 상한 최신순 절단 · sig 해시 · 비공개 Google Form → memo_sync 가 로컬 work/airphone_backups/ 에만 저장, GitHub 미포함) ③ 로그 2MB 자동 자르기(기동 1회 + 6시간마다, 2MB 초과 *.log 만 최근 500줄 in-place) · /status update_rollback·inquiry_backup·log_rotate 추가",
+ "version": 48,
+ "notes": "v48 지지선 이탈 알림 완화(사용자 승인 '2번3번 / 2펀 2프로'): ① 확정 이탈 기준 -0.5% — 현재가가 MA×0.995 이하로 빠져야 이탈(broken)로 판정 (신규 상수 MA_SUPPORT_BREAK_RATIO=0.995 · 지지선 근처 -0.1~-0.4% 스침은 무시) ② 회복 해제 기준 +2.0% — MA×1.020 이상 올라야 broken 해제 (그 전까지는 반등해도 재이탈 알림 없음) ③ 이탈 알림은 1회만 발송 (MA_SUPPORT_ALERT_REPEAT 2→1) · update_ma_support_alerts 에 break_ratio 를 맨 뒤 기본 인자로 추가해 기존 호출부와 100% 하위 호환",
  "files": [
-  "bot_panel.py"
+  "check.py"
  ]
 }

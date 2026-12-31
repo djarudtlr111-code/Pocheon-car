@@ -219,9 +219,11 @@ MA_SUPPORT_SCHEMA_VERSION = 2
 DELTA_TAIL_REPLACE_TFS = ("1wk", "1mo")
 
 MA_SUPPORT_PERIODS = (60, 120, 200)  # 지지선으로 쓰는 단순이동평균 기간
-MA_SUPPORT_RECOVER_RATIO = 1.003     # 0.3% 이상 위로 회복하면 broken 해제(미세 틱 노이즈 방지)
-MA_SUPPORT_ALERT_REPEAT = 2          # 이탈 알림은 같은 메시지를 2번 연달아 보낸다
-MA_SUPPORT_ALERT_GAP_SEC = 0.4       # 두 번 사이 간격(초)
+# v48: 지지선 이탈 알림 완화 — "2번3번 / 2펀 2프로"
+MA_SUPPORT_BREAK_RATIO = 0.995       # -0.5% 이상 아래로 빠져야 확정 이탈 (지지선 근처 ±0.1~0.4% 스침 무시)
+MA_SUPPORT_RECOVER_RATIO = 1.020     # +2.0% 이상 위로 회복해야 broken 해제
+MA_SUPPORT_ALERT_REPEAT = 1          # 이탈 알림은 1회만 발송 (v48부터)
+MA_SUPPORT_ALERT_GAP_SEC = 0.4       # 반복 발송 시 간격(초) — v48 기본 1회라 쓰이지 않음
 THRESHOLD = 34.0
 RSI_PERIOD = 14
 RSI_MA_PERIOD = 14  # RSI(14) 의 이동평균 기간 (트레이딩뷰·토스 RSI (14, 14) 의 파란 선)
@@ -605,16 +607,19 @@ def clear_symbol_ma_support(symbol, state_path=None):
     return True
 
 
-def update_ma_support_alerts(ma_state, by_sym, recover_ratio=MA_SUPPORT_RECOVER_RATIO):
-    """fresh 종목의 봉별 MA60/120/200 지지선 이탈(price < ma)을 감지한다 (v25).
+def update_ma_support_alerts(ma_state, by_sym, recover_ratio=MA_SUPPORT_RECOVER_RATIO,
+                             break_ratio=MA_SUPPORT_BREAK_RATIO):
+    """fresh 종목의 봉별 MA60/120/200 지지선 이탈을 감지한다 (v25 · v48 기준 완화).
 
     · ma_state: {'SYM:tf:period': broken(True/False)} — 영구 저장
-    · 키가 없으면(최초 관측) 알림 없이 현재 상태(broken = price < ma)만 저장
-    · broken == False 상태에서 price < ma 가 되면 → True 저장 + hits 추가(1회 알림)
-      (broken == True 이면 계속 아래에 있어도 재알림 없음)
-    · broken == True 이고 price >= ma * recover_ratio(1.003) 이면 → False 로 조용히 리셋
-      (이후 다시 price < ma 가 되면 재알림)
+    · 키가 없으면(최초 관측) 알림 없이 현재 상태(broken = p <= ma * break_ratio)만 저장
+    · broken == False 상태에서 price <= ma * break_ratio(0.995, -0.5% 이상 아래) 가 되면
+      → True 저장 + hits 추가(1회 알림, MA_SUPPORT_ALERT_REPEAT = 1)
+      (지지선에 닿거나 -0.1~-0.4% 스치는 정도로는 broken 되지 않음. broken == True 이면 계속 아래여도 재알림 없음)
+    · broken == True 이고 price >= ma * recover_ratio(1.020, +2.0% 이상 회복) 이면 → False 로 조용히 리셋
+      (이후 다시 price <= ma * break_ratio 가 되면 재알림)
     · stale 행과 ma 가 없는 봉·기간은 건너뛴다
+    · break_ratio 는 맨 뒤 기본 인자라 기존 호출(인자 3개)과 100% 하위 호환된다
     반환: (hits, changed)
     """
     hits = []
@@ -648,7 +653,7 @@ def update_ma_support_alerts(ma_state, by_sym, recover_ratio=MA_SUPPORT_RECOVER_
                 if not math.isfinite(ma) or ma <= 0:
                     continue
                 key = f"{sym}:{tf_code}:{period}"
-                broken = p < ma
+                broken = p <= ma * float(break_ratio)
                 if key not in ma_state:
                     # 최초 관측: 알림 폭탄 없이 현재 상태만 조용히 저장
                     ma_state[key] = bool(broken)
@@ -669,7 +674,7 @@ def update_ma_support_alerts(ma_state, by_sym, recover_ratio=MA_SUPPORT_RECOVER_
                         "diff_pct": round((p / ma - 1.0) * 100.0, 1),
                     })
                 elif cur and p >= ma * float(recover_ratio):
-                    # 0.3% 이상 회복 → 조용히 해제 (다음 이탈 때 재알림)
+                    # +2.0% 이상 회복 → 조용히 해제 (다음 이탈 때 재알림)
                     ma_state[key] = False
                     changed = True
     return hits, changed
