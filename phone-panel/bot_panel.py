@@ -2940,7 +2940,7 @@ HTML_PAGE = """<!doctype html>
   .wrap{width:100%;max-width:460px}
   .card{background:#1b1f27;border:1px solid #2b313d;border-radius:18px;padding:12px;margin-bottom:10px}
   .bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
-  .mini{display:flex;align-items:center;gap:3px;border-radius:12px;padding:8px 4px;cursor:pointer;border:1.5px solid #2b313d;background:#151820;text-align:left;color:#f1f3f5;transition:.12s;min-width:0}
+  .mini{display:flex;align-items:center;gap:3px;border-radius:12px;padding:8px 4px;cursor:pointer;border:1.5px solid #2b313d;background:#151820;text-align:left;color:#f1f3f5;transition:.12s;min-width:0;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .mini:active{transform:scale(.97)}
   .mini.on{background:#143524;border-color:#22c55e}
   .mini.off{background:#241c21;border-color:#ef444488}
@@ -3026,6 +3026,25 @@ HTML_PAGE = """<!doctype html>
   .blogwh-row input{flex:1;width:auto;min-width:0;margin:0;padding:8px;font-size:11px}
   .blogwh-row input.saved{border-color:#22c55e}
   .blogwh-row .pill{padding:8px 9px}
+  /* v49: RSI 헤더 탭으로 수동 펼침/접힘 · rsi_running 에 따라 자동 접힘 */
+  .rsihead{cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  .rsihead:active{opacity:.7}
+  .rchev{display:inline-block;width:13px;color:#6b7280;font-size:12px;font-weight:700}
+  .rsihead-r{display:flex;align-items:center;gap:6px;flex-shrink:0}
+  .rstate{font-size:10px;font-weight:700;white-space:nowrap;color:#9ca3af}
+  .rstate.off{color:#f87171}
+  .rstate.on{color:#4ade80}
+  #rsiBody[hidden]{display:none}
+  /* v49: 블로그 버튼 롱프레스 → 블로그 전용 웹훅 모달 */
+  .bwhmodal .bwhico{font-size:22px;line-height:1;margin-bottom:4px}
+  .bwhstate{display:inline-flex;align-items:center;gap:4px;margin-top:7px;font-size:11.5px;font-weight:800;color:#9ca3af}
+  .bwhstate.on{color:#4ade80}
+  .bwhmodal input{margin:10px 0 0;text-align:left;font-size:12px}
+  .bwhmodal input.saved{border-color:#22c55e}
+  .bwhmodal .rldesc{margin-top:5px}
+  .bwhmodal .cfgmsg{text-align:left;margin-top:4px}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(8px);max-width:86vw;background:#1f2937;border:1px solid #374151;color:#e5e7eb;font-size:12px;font-weight:700;padding:9px 14px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:80;text-align:center;line-height:1.35}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
   button.tk.tkc{appearance:none;-webkit-appearance:none;background:transparent;border:0;margin:0;padding:2px 4px;color:inherit;font-family:inherit;font-weight:800;font-size:11px;line-height:1.25;box-shadow:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
   button.tk.tkc:active{opacity:.65}
   button.rcell{appearance:none;-webkit-appearance:none;display:block;width:100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;line-height:inherit;text-align:right;box-shadow:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -3101,7 +3120,7 @@ HTML_PAGE = """<!doctype html>
         <div class="ico">R</div>
         <div class="mtx"><div class="m-name">1분 RSI</div><div id="rsiSt" class="m-st">● 꺼짐</div></div>
       </button>
-      <button id="blogMini" class="mini off" onclick="toggleBlog()">
+      <button id="blogMini" class="mini off" type="button" aria-label="블로그 켜기/끄기 · 길게 누르면 웹훅 설정">
         <div class="ico">B</div>
         <div class="mtx"><div class="m-name">블로그</div><div id="blogSt" class="m-st">● 꺼짐</div></div>
       </button>
@@ -3117,39 +3136,34 @@ HTML_PAGE = """<!doctype html>
     </div>
   </div>
 
-  <div class="card">
-    <div class="head">
-      <div class="title">📈 1분 주식 RSI</div>
-      <div id="rsiTime" class="muted">대기 중</div>
+  <div class="card" id="rsiCard">
+    <div class="head rsihead" id="rsiHead" role="button" tabindex="0" aria-expanded="true" aria-controls="rsiBody" onclick="toggleRsiBody()">
+      <div class="title"><span id="rsiChev" class="rchev">▾</span>📈 1분 주식 RSI</div>
+      <div class="rsihead-r"><span id="rsiBodyState" class="rstate"></span><span id="rsiTime" class="muted">대기 중</span></div>
     </div>
-    <div class="cfg">
-      <div class="cfg-row">
-        <label for="thInput">알림 기준</label>
-        <input id="thInput" type="number" inputmode="decimal" step="0.5" min="1" max="99" aria-label="RSI 알림 기준">
-        <button onclick="saveThreshold()">저장</button>
+    <div id="rsiBody">
+      <div class="cfg">
+        <div class="cfg-row">
+          <label for="thInput">알림 기준</label>
+          <input id="thInput" type="number" inputmode="decimal" step="0.5" min="1" max="99" aria-label="RSI 알림 기준">
+          <button onclick="saveThreshold()">저장</button>
+        </div>
+        <div class="cfg-row">
+          <label for="ddInput">고점대비</label>
+          <input id="ddInput" type="number" inputmode="decimal" step="0.5" max="0" placeholder="-10" title="고점 대비 -10%부터 5%마다 계단식 알림 (0/빈칸이면 끔)" aria-label="고점 대비 하락 알림 시작 기준">
+          <label>%</label>
+          <button onclick="saveDdThreshold()">저장</button>
+        </div>
+        <div class="cfg-row full">
+          <input id="symInput" class="wide" type="text" placeholder="종목 추가 (예: 삼성전자, TSLA)" autocapitalize="characters" aria-label="종목 이름·티커 입력">
+          <button class="blue" onclick="addSymbol()">+ 추가</button>
+        </div>
       </div>
-      <div class="cfg-row">
-        <label for="ddInput">고점대비</label>
-        <input id="ddInput" type="number" inputmode="decimal" step="0.5" max="0" placeholder="-10" title="고점 대비 -10%부터 5%마다 계단식 알림 (0/빈칸이면 끔)" aria-label="고점 대비 하락 알림 시작 기준">
-        <label>%</label>
-        <button onclick="saveDdThreshold()">저장</button>
-      </div>
-      <div class="cfg-row full">
-        <input id="symInput" class="wide" type="text" placeholder="종목 추가 (예: 삼성전자, TSLA)" autocapitalize="characters" aria-label="종목 이름·티커 입력">
-        <button class="blue" onclick="addSymbol()">+ 추가</button>
-      </div>
-    </div>
-    <div id="cfgMsg" class="cfgmsg"></div>
-    <div id="rsiTable"></div>
-    <div id="whBox" style="margin-top:8px;display:none">
-      <input id="whInput" type="password" placeholder="디스코드 웹훅 주소 (고점대비 알림용 1회)">
-      <button class="btn-sub" onclick="saveSecret('webhook')">웹훅 저장</button>
-    </div>
-    <div class="blogwh" id="blogWhBox">
-      <div class="blogwh-label"><span id="blogWhDot" class="blogwh-dot">○</span> 블로그 전용 웹훅 <span class="muted">(비워두면 기존 방)</span></div>
-      <div class="blogwh-row">
-        <input id="blogWhInput" type="password" placeholder="디스코드 웹훅 주소 붙여넣기" autocomplete="off" aria-label="블로그 전용 디스코드 웹훅 주소">
-        <button class="pill" onclick="saveBlogWebhook()">블로그 웹훅 저장</button>
+      <div id="cfgMsg" class="cfgmsg"></div>
+      <div id="rsiTable"></div>
+      <div id="whBox" style="margin-top:8px;display:none">
+        <input id="whInput" type="password" placeholder="디스코드 웹훅 주소 (고점대비 알림용 1회)">
+        <button class="btn-sub" onclick="saveSecret('webhook')">웹훅 저장</button>
       </div>
     </div>
   </div>
@@ -3206,6 +3220,23 @@ HTML_PAGE = """<!doctype html>
   </div>
 </div>
 
+<div id="blogWhOverlay" class="rlov" role="presentation">
+  <div class="rlmodal bwhmodal" role="dialog" aria-modal="true" aria-labelledby="blogWhTitle">
+    <div class="bwhico">🔗</div>
+    <div class="rltitle" id="blogWhTitle">블로그 전용 웹훅</div>
+    <div id="blogWhStateWrap" class="bwhstate"><span id="blogWhDot" class="blogwh-dot">○</span><span id="blogWhState">미등록 — 기존 방</span></div>
+    <div class="rldesc">비워두고 저장하면 해제(기존 방 사용)</div>
+    <input id="blogWhInput" type="password" placeholder="디스코드 웹훅 주소 붙여넣기" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="블로그 전용 디스코드 웹훅 주소">
+    <div id="blogWhMsg" class="cfgmsg"></div>
+    <div class="rlbtns">
+      <button type="button" class="rlcancel" onclick="closeBlogWh()">취소</button>
+      <button type="button" class="rlok" id="blogWhSave" onclick="saveBlogWebhook()">저장</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
 <script>
 let st = {bot:false, rsi:false, cf:false, blog:true};
 let reelsReq = {requested:false};
@@ -3220,6 +3251,46 @@ function setMini(key, on) {
   el.className = 'mini ' + (on ? 'on' : 'off');
   tx.textContent = on ? '● 켜짐' : '● 꺼짐';
 }
+/* v49: RSI 본문 자동 접힘/펼침 — rsi_running 값이 바뀔 때(또는 첫 로드)만 자동 전환,
+   헤더를 탭하면 수동으로도 펼치고 접을 수 있다. */
+let lastRsiRunning = null;
+let rsiBodyOpen = true;
+function applyRsiBodyOpen() {
+  const body = document.getElementById('rsiBody');
+  const head = document.getElementById('rsiHead');
+  const chev = document.getElementById('rsiChev');
+  const badge = document.getElementById('rsiBodyState');
+  if (!body || !head) return;
+  body.hidden = !rsiBodyOpen;
+  head.setAttribute('aria-expanded', rsiBodyOpen ? 'true' : 'false');
+  if (chev) chev.textContent = rsiBodyOpen ? '▾' : '▸';
+  if (badge) {
+    const running = !!st.rsi;
+    if (rsiBodyOpen) {
+      // 켜짐 상태로 펼쳐져 있을 땐 표시를 비워 원래 화면 그대로
+      badge.textContent = running ? '' : '꺼짐 · 눌러서 접기';
+      badge.className = 'rstate ' + (running ? '' : 'off');
+    } else {
+      badge.textContent = (running ? '켜짐' : '꺼짐') + ' · 눌러서 펼치기';
+      badge.className = 'rstate ' + (running ? 'on' : 'off');
+    }
+  }
+}
+function toggleRsiBody() {
+  rsiBodyOpen = !rsiBodyOpen;
+  applyRsiBodyOpen();
+}
+function syncRsiBodyAuto(running) {
+  const r = !!running;
+  if (lastRsiRunning === null || lastRsiRunning !== r) {
+    rsiBodyOpen = r;
+    lastRsiRunning = r;
+  }
+  applyRsiBodyOpen();
+}
+document.getElementById('rsiHead').addEventListener('keydown', function(ev) {
+  if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleRsiBody(); }
+});
 function setReelsMini(req, cnt) {
   const el = document.getElementById('reelsMini');
   const tx = document.getElementById('reelsSt');
@@ -3334,6 +3405,7 @@ async function refresh() {
     setMini('bot', st.bot);
     setMini('rsi', st.rsi);
     setMini('blog', st.blog);
+    syncRsiBodyAuto(st.rsi);
     const br = d.blog_rank || {};
     const brEl = document.getElementById('blogRankHint');
     if (brEl) {
@@ -3349,14 +3421,7 @@ async function refresh() {
     document.getElementById('tokenBox').style.display = d.has_token ? 'none' : 'block';
     document.getElementById('whBox').style.display = d.has_webhook ? 'none' : 'block';
     blogWhSaved = !!d.blog_webhook_saved;
-    const bwEl = document.getElementById('blogWhInput');
-    if (document.activeElement !== bwEl) {
-      bwEl.placeholder = blogWhSaved ? '저장됨 (변경 시 새 주소 입력)' : '디스코드 웹훅 주소 붙여넣기';
-    }
-    bwEl.classList.toggle('saved', blogWhSaved);
-    const bwDot = document.getElementById('blogWhDot');
-    bwDot.textContent = blogWhSaved ? '●' : '○';
-    bwDot.className = 'blogwh-dot' + (blogWhSaved ? ' on' : '');
+    updateBlogWhUi();
     if (d.rsi_config) cfg = d.rsi_config;
     const thEl = document.getElementById('thInput');
     if (document.activeElement !== thEl) thEl.value = String(Number(cfg.threshold));
@@ -3407,6 +3472,112 @@ async function toggle(key) {
   await fetch('/' + key + '/' + act, {method:'POST'});
   await refresh();
 }
+/* v49: 블로그 버튼 — 짧은 탭 = 기존 ON/OFF 토글 · 0.6초 롱프레스 = 블로그 전용 웹훅 팝업 */
+let blogLongPressFired = false;
+let blogLpTimer = null, blogLpDown = false, blogLpX = 0, blogLpY = 0;
+const BLOG_LP_MS = 600;
+function updateBlogWhUi() {
+  const bwEl = document.getElementById('blogWhInput');
+  if (bwEl) {
+    if (document.activeElement !== bwEl) {
+      bwEl.placeholder = blogWhSaved ? '저장됨 (변경 시 새 주소 입력)' : '디스코드 웹훅 주소 붙여넣기';
+    }
+    bwEl.classList.toggle('saved', blogWhSaved);
+  }
+  const bwDot = document.getElementById('blogWhDot');
+  if (bwDot) {
+    bwDot.textContent = blogWhSaved ? '●' : '○';
+    bwDot.className = 'blogwh-dot' + (blogWhSaved ? ' on' : '');
+  }
+  const bwWrap = document.getElementById('blogWhStateWrap');
+  if (bwWrap) bwWrap.className = 'bwhstate' + (blogWhSaved ? ' on' : '');
+  const bwState = document.getElementById('blogWhState');
+  if (bwState) bwState.textContent = blogWhSaved ? '저장됨' : '미등록 — 기존 방';
+}
+let blogWhOpenTs = 0;
+function openBlogWh() {
+  const ov = document.getElementById('blogWhOverlay');
+  if (!ov) return;
+  const el = document.getElementById('blogWhInput');
+  if (el) el.value = '';
+  blogMsg('');
+  updateBlogWhUi();
+  blogWhOpenTs = Date.now();
+  ov.classList.add('show');
+  document.body.classList.add('btopen');
+}
+function closeBlogWh() {
+  const ov = document.getElementById('blogWhOverlay');
+  if (!ov) return;
+  ov.classList.remove('show');
+  document.body.classList.remove('btopen');
+  const el = document.getElementById('blogWhInput');
+  if (el) el.blur();
+}
+function blogLpCancel() {
+  if (blogLpTimer) { clearTimeout(blogLpTimer); blogLpTimer = null; }
+  blogLpDown = false;
+}
+function blogLpStart(x, y) {
+  if (blogLpDown) return;
+  blogLpDown = true;
+  blogLongPressFired = false;
+  blogLpX = x; blogLpY = y;
+  blogLpTimer = setTimeout(function() {
+    blogLpTimer = null;
+    if (!blogLpDown) return;
+    blogLpDown = false;
+    blogLongPressFired = true;
+    try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {}
+    openBlogWh();
+  }, BLOG_LP_MS);
+}
+function blogLpMove(x, y) {
+  if (!blogLpDown) return;
+  // 10px 이상 움직이면 스크롤로 보고 롱프레스 취소
+  if (Math.abs(x - blogLpX) > 10 || Math.abs(y - blogLpY) > 10) blogLpCancel();
+}
+function blogLpEnd() {
+  if (blogLpTimer) { clearTimeout(blogLpTimer); blogLpTimer = null; }
+  blogLpDown = false;
+}
+(function bindBlogButton() {
+  const btn = document.getElementById('blogMini');
+  if (!btn) return;
+  btn.addEventListener('touchstart', function(ev) {
+    if (ev.touches && ev.touches.length > 1) { blogLpCancel(); return; }
+    const t = (ev.touches && ev.touches[0]) || ev;
+    blogLpStart(t.clientX, t.clientY);
+  }, {passive:true});
+  btn.addEventListener('touchmove', function(ev) {
+    const t = ev.touches && ev.touches[0];
+    if (t) blogLpMove(t.clientX, t.clientY);
+  }, {passive:true});
+  btn.addEventListener('touchend', function() { blogLpEnd(); }, {passive:true});
+  btn.addEventListener('touchcancel', function() { blogLpEnd(); blogLongPressFired = false; }, {passive:true});
+  btn.addEventListener('pointerdown', function(ev) {
+    if (ev.pointerType === 'mouse') blogLpStart(ev.clientX, ev.clientY);
+  });
+  btn.addEventListener('pointermove', function(ev) {
+    if (ev.pointerType === 'mouse') blogLpMove(ev.clientX, ev.clientY);
+  });
+  btn.addEventListener('pointerup', function(ev) { if (ev.pointerType === 'mouse') blogLpEnd(); });
+  btn.addEventListener('pointerleave', function(ev) { if (ev.pointerType === 'mouse') blogLpEnd(); });
+  btn.addEventListener('pointercancel', function(ev) { if (ev.pointerType === 'mouse') { blogLpEnd(); blogLongPressFired = false; } });
+  btn.addEventListener('contextmenu', function(ev) { ev.preventDefault(); });
+  btn.addEventListener('click', function(ev) {
+    // 롱프레스로 팝업이 열렸으면 손 뗄 때의 click(토글)을 차단
+    if (blogLongPressFired) { ev.preventDefault(); ev.stopPropagation(); blogLongPressFired = false; return; }
+    toggleBlog();
+  });
+})();
+document.getElementById('blogWhOverlay').addEventListener('click', function(ev) {
+  // 롱프레스로 열리자마자 손을 뗄 때 생기는 click 이 배경을 눌러 바로 닫히지 않게 0.45초 보호
+  if (ev.target === this && (Date.now() - blogWhOpenTs) > 450) closeBlogWh();
+});
+document.addEventListener('keydown', function(ev) {
+  if (ev.key === 'Escape' && document.getElementById('blogWhOverlay').classList.contains('show')) closeBlogWh();
+});
 async function toggleBlog() {
   await fetch('/toggle/blog', {method:'POST'});
   await refresh();
@@ -3455,13 +3626,42 @@ async function saveSecret(kind) {
   document.getElementById(id).value = '';
   await refresh();
 }
+let toastTimer = null;
+function toast(t) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = t || '';
+  el.classList.toggle('show', !!t);
+  clearTimeout(toastTimer);
+  if (t) toastTimer = setTimeout(function() { el.classList.remove('show'); }, 2600);
+}
+function blogMsg(t) {
+  const el = document.getElementById('blogWhMsg');
+  if (!el) return;
+  el.textContent = t || '';
+  clearTimeout(blogMsg._t);
+  if (t) blogMsg._t = setTimeout(function() { el.textContent = ''; }, 4000);
+}
+let blogWhBusy = false;
 async function saveBlogWebhook() {
+  if (blogWhBusy) return;
   const el = document.getElementById('blogWhInput');
   const v = el.value.trim();
-  if (!v && !blogWhSaved) { msg('블로그 전용 웹훅 주소를 입력해 주세요.'); return; }
+  if (!v && !blogWhSaved) { blogMsg('해제할 웹훅이 없어요. 주소를 입력해 주세요.'); return; }
+  blogWhBusy = true;
+  const btn = document.getElementById('blogWhSave');
+  if (btn) btn.disabled = true;
   const d = await postForm('/blog_webhook', {val: v});
-  if (d.ok) el.value = '';
-  msg(d.message || (d.ok ? '저장 완료' : '저장 실패'));
+  blogWhBusy = false;
+  if (btn) btn.disabled = false;
+  if (d.ok) {
+    el.value = '';
+    blogMsg('');
+    closeBlogWh();
+    toast(d.message || '저장 완료');
+  } else {
+    blogMsg(d.message || '저장 실패');
+  }
   await refresh();
 }
 async function postForm(url, data) {
