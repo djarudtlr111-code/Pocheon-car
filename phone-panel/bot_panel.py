@@ -2609,6 +2609,43 @@ def _notify_blog_rank_breaker(reason: str, cooldown_sec: float, sender=None) -> 
     return True
 
 
+def _notify_blog_rank_change(keyword: str, prev_count: int, new_count: int,
+                             checked_at: str, sender=None) -> bool:
+    """v50: 상위노출 건수가 바뀌면 #네이버 방(블로그 웹훅)으로 한 줄만 알린다.
+
+    · 블로그 댓글·공감 알림과 같은 대상(get_blog_webhook_target — 블로그 전용 웹훅,
+      없으면 기존 주식 웹훅 폴백)으로 보낸다. #에이전트(get_agent_webhook)는 쓰지 않는다.
+    · 증가/하락 문구는 실측 count 기준(prev_count → new_count). 실패해도 예외를 밖으로
+      던지지 않아 blog_rank.json 저장을 막지 않는다.
+    """
+    try:
+        diff = int(new_count) - int(prev_count)
+        if diff > 0:
+            head = f"📈 **블로그 노출 증가** · `{keyword}` **{prev_count}건 → {new_count}건 (+{diff})** · {checked_at}"
+        elif diff < 0:
+            head = f"📉 **블로그 노출 하락** · `{keyword}` **{prev_count}건 → {new_count}건 ({diff})** · {checked_at}"
+        else:
+            return False
+        webhook, _dedicated = get_blog_webhook_target()
+        if sender is None and not webhook:
+            print("[블로그순위] 블로그 웹훅 미설정 — 노출 변동 알림 건너뜀")
+            return False
+        payload = {
+            "username": BLOG_WEBHOOK_USERNAME,
+            "avatar_url": BLOG_WEBHOOK_AVATAR_URL,
+            "allowed_mentions": {"parse": []},
+            "content": head[:1900],
+        }
+        if sender is not None:
+            sender(webhook, payload)
+        else:
+            check.post_discord(webhook, payload)
+        return True
+    except Exception as exc:  # noqa: BLE001 — 디스코드 오류가 순위 저장을 막지 않는다
+        print(f"[블로그순위] 노출 변동 알림 실패: {exc}")
+        return False
+
+
 def load_blog_rank() -> dict:
     """blog_rank.json → {count, checked_at, keyword, ok, error}. 없거나 깨졌으면 기본값."""
     base = {"count": None, "checked_at": "", "keyword": BLOG_RANK_KEYWORD, "ok": False, "error": ""}
@@ -2807,6 +2844,7 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None)
             }
             print(f"[블로그순위] 차단기 열림 — {retry}초 동안 확인을 건너뜁니다 ({_BLOG_RANK_CB.reason})")
             return rec
+        measured = False
         try:
             page = (fetcher or fetch_blog_rank_html)(keyword)
             posts = parse_blog_rank(page, BLOG_RANK_BLOG_IDS)
@@ -2817,6 +2855,7 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None)
                 "ok": True,
                 "error": "",
             }
+            measured = True
             _BLOG_RANK_CB.record_success()
             print(f"[블로그순위] '{keyword}' 상위노출 {len(posts)}건 ({t.strftime('%m-%d %H:%M')})")
         except Exception as exc:  # noqa: BLE001 — 실패해도 패널을 막지 않는다
@@ -2838,6 +2877,17 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None)
             save_blog_rank(record)
         except OSError as exc:
             record["error"] = (record.get("error") or f"저장 실패: {exc}")[:200]
+        # v50: 성공적으로 측정됐고, 직전 성공값(같은 키워드·정수 count)이 있으며, 건수가 바뀐 경우에만 알린다.
+        #  · 첫 측정(prev.count None)·같은 값·조회/파싱 실패·키워드 변경 때는 보내지 않는다.
+        prev_count = prev.get("count")
+        prev_ok = bool(prev.get("ok"))
+        prev_keyword = str(prev.get("keyword") or "")
+        if (measured and prev_ok and isinstance(prev_count, int) and not isinstance(prev_count, bool)
+                and prev_keyword == keyword and record.get("count") != prev_count):
+            try:
+                _notify_blog_rank_change(keyword, prev_count, record["count"], record["checked_at"], sender=sender)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[블로그순위] 노출 변동 알림 오류: {exc}")
         return record
 
 
