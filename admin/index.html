@@ -353,12 +353,11 @@
   .ig-item .ph-btn-del{width:100%;flex:none;margin-top:2px}
   /* 클립 · 릴스 보관함 */
   .clip-bar{flex-shrink:0;background:#fff;border-bottom:1px solid #dde7f2;padding:9px 14px 8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
-  .clip-chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;width:100%}
-  .clip-chip{border:1px solid #d5e2f0;background:#f5f9fd;color:#3c5877;border-radius:999px;padding:7px 3px;font-family:inherit;font-size:11px;font-weight:800;cursor:pointer;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;-webkit-tap-highlight-color:transparent}
-  .clip-chip b{font-size:10.5px;font-weight:900;color:#6b84a0;margin-left:1px;font-variant-numeric:tabular-nums}
+  .clip-chips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%}
+  .clip-chip{border:1px solid #d5e2f0;background:#f5f9fd;color:#3c5877;border-radius:999px;padding:9px 6px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;-webkit-tap-highlight-color:transparent}
+  .clip-chip b{font-size:11.5px;font-weight:900;color:#6b84a0;margin-left:1px;font-variant-numeric:tabular-nums}
   .clip-chip.is-on{background:#0f2c4c;border-color:#0f2c4c;color:#fff}
   .clip-chip.is-on b{color:#ffd200}
-  .clip-up{margin-left:auto;display:inline-flex;align-items:center;border-radius:9px;background:#02c75a;color:#fff;text-decoration:none;padding:7px 10px;font-size:11.5px;font-weight:900;white-space:nowrap;line-height:1.1;letter-spacing:-.02em}
   .clip-tip{flex:1 1 100%;font-size:10.5px;color:#6c8097;font-weight:700;line-height:1.2}
   .clip-tip b{color:#1b6ec2;font-weight:900}
   .clip-item{background:#fff;border:1px solid #e3eaf3;border-radius:14px;padding:11px 12px;box-shadow:0 2px 6px rgba(15,44,76,.04);display:flex;gap:11px;align-items:flex-start;transition:opacity .15s}
@@ -1476,7 +1475,7 @@
             <span class="nm">작업</span>
             <span class="sub">클립·사진</span>
           </button>
-          <button type="button" class="sc" id="mng-open" aria-label="관리 메뉴 열기 (플레이스·인스타·블로그)">
+          <button type="button" class="sc" id="mng-open" aria-label="관리 메뉴 열기 (플레이스·블로그·클립·인스타)">
             <span class="ic ic-mng"><svg class="i"><use href="#i-grid"/></svg></span>
             <span class="nm">관리</span>
             <span class="sub">채널 관리</span>
@@ -4476,7 +4475,7 @@
 </script>
 <!-- ===== MEMO PAD SCRIPT END ===== -->
 
-<!-- ===== v50: 작업(클립·플레이스 사진) / 관리(채널 3) / 주문(거래처 4) 팝업 ===== -->
+<!-- ===== v50: 작업(클립·플레이스 사진) / 관리(채널 4: 플레이스·블로그·클립·인스타) / 주문(거래처 4) 팝업 ===== -->
 <div class="pl-modal" id="job-modal" hidden role="dialog" aria-modal="true" aria-label="작업 메뉴">
   <div class="pl-box mg-box">
     <button type="button" class="rv-x" id="job-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -4505,14 +4504,18 @@
         <span class="mg-ic ic-place"><svg class="i"><use href="#i-pin"/></svg></span>
         <span class="mg-tx">플레이스<small class="mg-sub">네이버 플레이스</small></span>
       </a>
-      <a class="mg-btn" href="https://www.instagram.com/pocheon_car/" target="_blank" rel="noopener">
-        <span class="mg-ic ic-insta"><svg class="i"><use href="#i-camera"/></svg></span>
-        <span class="mg-tx">인스타<small class="mg-sub">인스타그램</small></span>
-      </a>
       <a class="mg-btn" href="https://blog.naver.com/dja980" target="_blank" rel="noopener">
         <span class="mg-ic ic-blog"><svg class="i"><use href="#i-pencil"/></svg></span>
         <span class="mg-tx">블로그<small class="mg-sub">네이버 블로그</small></span>
         <b class="mg-num" id="blog-rank-num">6</b>
+      </a>
+      <a class="mg-btn mg-clip" id="mng-clip-link" href="https://clipcreators.naver.com/web" target="_blank" rel="noopener">
+        <span class="mg-ic ic-clip"><svg class="i"><use href="#i-reel"/></svg></span>
+        <span class="mg-tx">클립<small class="mg-sub">네이버 클립 업로드</small></span>
+      </a>
+      <a class="mg-btn" href="https://www.instagram.com/pocheon_car/" target="_blank" rel="noopener">
+        <span class="mg-ic ic-insta"><svg class="i"><use href="#i-camera"/></svg></span>
+        <span class="mg-tx">인스타<small class="mg-sub">인스타그램</small></span>
       </a>
     </div>
   </div>
@@ -4984,12 +4987,10 @@
   </div>
   <div class="clip-bar">
     <div class="clip-chips" role="tablist" aria-label="클립 카테고리">
-      <button type="button" class="clip-chip is-on" data-clip-filter="all">전체 <b id="clip-c-all">0</b></button>
-      <button type="button" class="clip-chip" data-clip-filter="car">차량 <b id="clip-c-car">0</b></button>
+      <button type="button" class="clip-chip is-on" data-clip-filter="car">차량 <b id="clip-c-car">0</b></button>
       <button type="button" class="clip-chip" data-clip-filter="heavy">중장비 <b id="clip-c-heavy">0</b></button>
       <button type="button" class="clip-chip" data-clip-filter="tip">생활꿀팁 <b id="clip-c-tip">0</b></button>
     </div>
-    <a class="clip-up" href="https://clipcreators.naver.com/web" target="_blank" rel="noopener">클립 업로드 ↗</a>
     <div class="clip-tip">정보 태그: <b>포천차유리</b> · 문구를 복사해 경험 칸에 붙여넣으세요</div>
   </div>
   <div class="ins-m-body">
@@ -5018,7 +5019,6 @@
   var listEl = document.getElementById('clip-list');
   var cntEl = document.getElementById('clip-cnt');
   var numEl = document.getElementById('clip-num');
-  var cAll = document.getElementById('clip-c-all');
   var cCar = document.getElementById('clip-c-car');
   var cHeavy = document.getElementById('clip-c-heavy');
   var cTip = document.getElementById('clip-c-tip');
@@ -5033,7 +5033,7 @@
   var playX = document.getElementById('clip-play-x');
   if(!modal || !listEl) return;
 
-  var filter = 'all';
+  var filter = 'car';
   var toastTimer = null;
   var showDone = false;
   var blobCache = {};
@@ -5121,13 +5121,12 @@
   }
   function matchesFilter(it){
     if(filter === 'car' || filter === 'heavy' || filter === 'tip') return it.cat === filter;
-    return true;
+    return it.cat === 'car';
   }
   function updateBadge(){
     var done = readDone();
     var rem = CLIPS.filter(function(it){ return done.indexOf(it.id) < 0; });
     if(numEl){ numEl.textContent = String(rem.length); numEl.hidden = rem.length === 0; }
-    if(cAll) cAll.textContent = String(rem.length);
     if(cCar) cCar.textContent = String(rem.filter(function(it){ return it.cat === 'car'; }).length);
     if(cHeavy) cHeavy.textContent = String(rem.filter(function(it){ return it.cat === 'heavy'; }).length);
     if(cTip) cTip.textContent = String(rem.filter(function(it){ return it.cat === 'tip'; }).length);
@@ -5392,7 +5391,7 @@
     var remain = CLIPS.filter(function(it){ return done.indexOf(it.id) < 0; });
     var items = remain.filter(matchesFilter);
     var doneItems = CLIPS.filter(function(it){ return done.indexOf(it.id) >= 0; }).filter(matchesFilter);
-    cntEl.textContent = String(items.length);
+    cntEl.textContent = String(remain.length);
     listEl.innerHTML = '';
     if(!items.length){
       var emp = document.createElement('div');
@@ -5424,13 +5423,17 @@
 
   modal.querySelectorAll('.clip-chip').forEach(function(ch){
     ch.addEventListener('click', function(){
-      filter = ch.getAttribute('data-clip-filter') || 'all';
+      filter = ch.getAttribute('data-clip-filter') || 'car';
       modal.querySelectorAll('.clip-chip').forEach(function(c2){ c2.classList.toggle('is-on', c2 === ch); });
       render();
     });
   });
 
-  function openClip(){ render(); modal.hidden = false; }
+  function setFilter(f){
+    filter = (f === 'heavy' || f === 'tip') ? f : 'car';
+    modal.querySelectorAll('.clip-chip').forEach(function(c2){ c2.classList.toggle('is-on', c2.getAttribute('data-clip-filter') === filter); });
+  }
+  function openClip(){ setFilter('car'); render(); modal.hidden = false; }
   function closeClip(){ closePlay(); hideToast(); modal.hidden = true; }
   if(closeBtn) closeBtn.addEventListener('click', closeClip);
   document.addEventListener('keydown', function(ev){
