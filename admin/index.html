@@ -4591,19 +4591,6 @@
   if (sub) sub.textContent = '클립 크리에이터 앱 열기';
   a.removeAttribute('target');
   a.setAttribute('href', 'nclipcreator://home?version=1');
-  // 앱 미설치 시 1.6초 뒤 스토어 이동 (visibilitychange로 앱 실행 감지 시 취소)
-  a.addEventListener('click', function(){
-    var t0 = Date.now();
-    var timer = setTimeout(function(){
-      if (document.visibilityState === 'visible' && Date.now() - t0 < 2400) {
-        window.location.href = isIOS
-          ? 'https://apps.apple.com/kr/app/id925205585'
-          : 'https://play.google.com/store/apps/details?id=com.nhn.android.naverplayer&hl=ko';
-      }
-    }, 1600);
-    var cancel = function(){ clearTimeout(timer); document.removeEventListener('visibilitychange', cancel); };
-    document.addEventListener('visibilitychange', cancel);
-  });
 })();
 </script>
 
