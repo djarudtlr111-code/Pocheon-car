@@ -500,6 +500,21 @@
   ],
   "pendingItems": [
     {
+      "id": "lg_1798702741693",
+      "date": "2026-12-31",
+      "car": "K7",
+      "work": "전면유리(센서·습기·하이·열선)",
+      "glass": 360000,
+      "tint": 0,
+      "trip": 0,
+      "total": 360000,
+      "pay": "계좌이체",
+      "payTags": [
+        "계좌이체"
+      ],
+      "createdAt": "2026-12-31T07:39:02.548719Z"
+    },
+    {
       "id": "lg_1798521948507",
       "date": "2026-12-29",
       "car": "그렌저 Ig",
@@ -517,29 +532,29 @@
   ],
   "receivables": [
     {
-      "id": "lg_1798521948507",
+      "id": "lg_1798702741693",
       "kind": "입금대기",
       "pays": [
-        "카드"
+        "계좌이체"
       ],
-      "date": "2026-12-29",
-      "car": "그렌저 Ig",
+      "date": "2026-12-31",
+      "car": "K7",
       "carNo": "",
       "ownerTel": "",
       "workshop": "",
       "wsNoSelf": false,
-      "work": "전면유리(쏠라·센서·차선·하이·블박) + 썬팅",
+      "work": "전면유리(센서·습기·하이·열선)",
       "company": "",
       "claimNo": "",
       "name": "",
       "tel": "",
-      "glass": 0,
-      "selfPay": 0,
+      "glass": 360000,
+      "selfPay": 200000,
       "tint": 0,
       "trip": 0,
       "vat": false,
-      "amount": 0,
-      "paidAt": 1798521953811
+      "amount": 360000,
+      "paidAt": 1798702745916
     },
     {
       "id": "lg_1797046140030",
@@ -924,9 +939,25 @@
       "amount": 150000,
       "createdAt": "2026-12-28T07:12:51.402Z",
       "paidAt": 1798533740824
+    },
+    {
+      "id": "lg_1798521948507",
+      "kind": "입금대기",
+      "pays": [
+        "카드"
+      ],
+      "date": "2026-12-29",
+      "car": "그렌저 Ig",
+      "work": "전면유리(쏠라·센서·차선·하이·블박) + 썬팅",
+      "glass": 0,
+      "tint": 0,
+      "trip": 0,
+      "amount": 0,
+      "createdAt": "2026-12-29T05:25:49.934639Z",
+      "paidAt": 1798702756117
     }
   ],
-  "receivablesUpdatedAt": 1798534399404,
+  "receivablesUpdatedAt": 1798704126448,
   "deletedPendingIds": [
     "lg_1797664219180",
     "lg_1797664202788"
