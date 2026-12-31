@@ -4578,19 +4578,27 @@
 })();
 </script>
 
-<!-- ===== 관리 → 클립: 모바일은 클립 크리에이터 앱(nclipcreator://) 바로 실행, PC는 기존 웹 업로더 ===== -->
+<!-- ===== 관리 → 클립·블로그: 모바일은 앱(nclipcreator:// · naverblog://) 바로 실행, PC는 기존 웹 ===== -->
 <script>
 (function(){
-  var a = document.getElementById('mng-clip-link');
-  if (!a) return;
   var ua = navigator.userAgent || '';
   var isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(navigator.platform||'') && navigator.maxTouchPoints > 1);
   var isMob = isIOS || /Android/i.test(ua);
   if (!isMob) return;
-  var sub = a.querySelector('.mg-sub');
-  if (sub) sub.textContent = '클립 크리에이터 앱 열기';
-  a.removeAttribute('target');
-  a.setAttribute('href', 'nclipcreator://home?version=1');
+  var a = document.getElementById('mng-clip-link');
+  if (a) {
+    var sub = a.querySelector('.mg-sub');
+    if (sub) sub.textContent = '클립 크리에이터 앱 열기';
+    a.removeAttribute('target');
+    a.setAttribute('href', 'nclipcreator://home?version=1');
+  }
+  var b = document.querySelector('a.mg-btn[href="https://blog.naver.com/dja980"]');
+  if (b) {
+    var bsub = b.querySelector('.mg-sub');
+    if (bsub) bsub.textContent = '네이버 블로그 앱 열기';
+    b.removeAttribute('target');
+    b.setAttribute('href', 'naverblog://');
+  }
 })();
 </script>
 
