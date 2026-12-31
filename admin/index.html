@@ -347,6 +347,50 @@
   .ig-date b{color:#0f2c4c}
   .ig-next-tag{display:inline-block;margin-left:4px;background:#fff3bf;color:#8a6400;border-radius:5px;padding:1px 5px;font-size:9.5px;font-weight:800}
   .ig-item .ph-btn-del{width:100%;flex:none;margin-top:2px}
+  /* 클립 · 릴스 보관함 */
+  .clip-bar{flex-shrink:0;background:#fff;border-bottom:1px solid #dde7f2;padding:9px 14px 8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+  .clip-chips{display:flex;gap:5px}
+  .clip-chip{border:1px solid #d5e2f0;background:#f5f9fd;color:#3c5877;border-radius:999px;padding:6px 10px;font-family:inherit;font-size:11.5px;font-weight:800;cursor:pointer;line-height:1.1;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .clip-chip b{font-size:10.5px;font-weight:900;color:#6b84a0;margin-left:1px;font-variant-numeric:tabular-nums}
+  .clip-chip.is-on{background:#0f2c4c;border-color:#0f2c4c;color:#fff}
+  .clip-chip.is-on b{color:#ffd200}
+  .clip-up{margin-left:auto;display:inline-flex;align-items:center;border-radius:9px;background:#02c75a;color:#fff;text-decoration:none;padding:7px 10px;font-size:11.5px;font-weight:900;white-space:nowrap;line-height:1.1;letter-spacing:-.02em}
+  .clip-tip{flex:1 1 100%;font-size:10.5px;color:#6c8097;font-weight:700;line-height:1.2}
+  .clip-tip b{color:#1b6ec2;font-weight:900}
+  .clip-item{background:#fff;border:1px solid #e3eaf3;border-radius:14px;padding:11px 12px;box-shadow:0 2px 6px rgba(15,44,76,.04);display:flex;gap:11px;align-items:flex-start;transition:opacity .15s}
+  .clip-item.is-done{background:#f4f7fa;border-color:#e2e9f1;opacity:.62}
+  .clip-thumb-btn{display:block;width:78px;height:139px;border-radius:10px;overflow:hidden;flex:0 0 auto;border:1px solid #e1e9f3;background:#0f2c4c;padding:0;cursor:pointer;position:relative;-webkit-tap-highlight-color:transparent}
+  .clip-thumb{width:100%;height:100%;object-fit:cover;display:block}
+  .clip-thumb-btn:after{content:"▶";position:absolute;right:5px;bottom:5px;width:20px;height:20px;border-radius:50%;background:rgba(10,22,40,.72);color:#fff;font-size:9px;line-height:20px;text-align:center}
+  .clip-info{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px}
+  .clip-top{display:flex;align-items:center;gap:5px;flex-wrap:wrap;line-height:1.1}
+  .clip-no{font-size:12px;font-weight:900;color:#0f2c4c;font-variant-numeric:tabular-nums}
+  .clip-badge{display:inline-block;border-radius:5px;padding:1px 5px;font-size:9.5px;font-weight:800;line-height:1.35}
+  .clip-badge.pub{background:#e3f6ec;color:#177e4e}
+  .clip-badge.queue{background:#fff3bf;color:#8a6400}
+  .clip-date{font-size:10.5px;font-weight:700;color:#7488a0;font-variant-numeric:tabular-nums}
+  .clip-title{font-size:12.5px;font-weight:800;color:#0f2c4c;line-height:1.32;word-break:keep-all}
+  .clip-meta{font-size:10.5px;font-weight:700;color:#7488a0}
+  .clip-exp{display:block;width:100%;box-sizing:border-box;text-align:left;font-family:inherit;font-size:10.5px;font-weight:600;color:#6a7f96;background:#f7fafd;border:1px solid #e6eef7;border-radius:8px;padding:5px 7px;line-height:1.4;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:keep-all;-webkit-tap-highlight-color:transparent}
+  .clip-exp.is-open{white-space:pre-line;color:#3c5877}
+  .clip-acts{display:flex;gap:4px;margin-top:2px}
+  .clip-btn-save,.clip-btn-copy{flex:1 1 0;min-width:0;text-align:center;text-decoration:none;border-radius:9px;padding:8px 2px;font-size:11.5px;font-weight:800;cursor:pointer;font-family:inherit;line-height:1.1;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .clip-btn-save{background:#1b6ec2;color:#fff;border:1px solid #1b6ec2}
+  .clip-btn-copy{background:#eef5fd;color:#155a9e;border:1px solid #c4dbf2}
+  .clip-btn-done{flex:0 0 auto;background:#fff;color:#6a7f96;border:1px solid #d3dfec;border-radius:9px;padding:8px 7px;font-size:11.5px;font-weight:800;font-family:inherit;cursor:pointer;line-height:1.1;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .clip-item.is-done .clip-btn-done{background:#1f9d63;border-color:#1f9d63;color:#fff}
+  .clip-empty{background:#fff;border:1px dashed #cfdbe8;border-radius:14px;padding:28px 16px;text-align:center;color:#6c8097;font-size:13px;font-weight:600}
+  .clip-toast{position:fixed;left:50%;bottom:86px;transform:translate(-50%,10px);opacity:0;pointer-events:none;background:#0f2c4c;color:#fff;padding:10px 16px;border-radius:999px;font-size:12.5px;font-weight:800;z-index:1200;transition:opacity .18s,transform .18s;max-width:calc(100vw - 28px);text-align:center;box-shadow:0 8px 24px rgba(8,20,38,.32);line-height:1.3}
+  .clip-toast.show{opacity:1;transform:translate(-50%,0)}
+  .clip-play{position:fixed;inset:0;z-index:1100;background:rgba(6,14,26,.88);display:flex;align-items:center;justify-content:center;padding:14px}
+  .clip-play[hidden]{display:none}
+  .clip-play-box{width:100%;max-width:360px;background:#0f1d30;border-radius:16px;padding:10px;display:flex;flex-direction:column;gap:8px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+  .clip-play-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#fff;font-size:12px;font-weight:800}
+  .clip-play-hd span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .clip-play-hd button{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.12);color:#fff;border-radius:8px;padding:5px 10px;font-size:11.5px;font-weight:800;font-family:inherit;cursor:pointer;flex:0 0 auto}
+  .clip-play video{width:100%;max-height:62vh;background:#000;border-radius:10px;display:block}
+  .clip-play-msg{color:#ffd9d9;font-size:11.5px;font-weight:700;text-align:center;line-height:1.4}
+  .clip-play-dl{display:block;text-align:center;text-decoration:none;background:#1b6ec2;color:#fff;border-radius:10px;padding:10px 0;font-size:12.5px;font-weight:800}
   /* 달력 모달 */
   .cal-card{background:#fff;border:1px solid #e3eaf3;border-radius:16px;padding:14px;box-shadow:0 2px 8px rgba(15,44,76,.05)}
   .cal-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
@@ -406,6 +450,7 @@
   .ic-place{background:#e8f7ec;color:#17915a}
   .ic-insta{background:#ffe9f1;color:#d6396c}
   .ic-blog{background:#e7f6f1;color:#0c9d7a}
+  .ic-clip{background:#e3f2ff;color:#1b6ec2}
   .ic-rsi{background:linear-gradient(135deg,#10b981,#059669);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
   .ic-glass{background:#e6f3ff;color:#1b6ec2}
   .ic-c1{background:#e8f7ec;color:#17915a}
@@ -1227,6 +1272,7 @@
   .mg-btn .mg-num{flex:0 0 auto;display:inline-block;padding:1px 7px;border-radius:999px;background:#ffd200;color:#173c64;font-size:11px;font-weight:900;line-height:1.45;font-variant-numeric:tabular-nums}
   .mg-btn .mg-num[hidden]{display:none}
   .mg-btn.mg-place{background:#f3fbf6;border-color:#cdebd9}
+  .mg-btn.mg-clip{background:#f3f9ff;border-color:#cfe3f8}
   .ord-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
   .ord-grid .sc{padding:11px 4px 10px}
   .ord-grid .sc .ic{width:30px;height:30px;border-radius:10px}
@@ -1408,7 +1454,7 @@
     <section>
       <div class="shortcuts">
         <div class="sc-row r4">
-          <button type="button" class="sc" id="mng-open" aria-label="관리 메뉴 열기 (플레이스·인스타·블로그)">
+          <button type="button" class="sc" id="mng-open" aria-label="관리 메뉴 열기 (플레이스·인스타·블로그·클립)">
             <span class="ic ic-mng"><svg class="i"><use href="#i-grid"/></svg></span>
             <span class="nm">관리</span>
             <span class="sub">채널 관리</span>
@@ -4459,6 +4505,11 @@
         <span class="mg-tx">블로그<small class="mg-sub">네이버 블로그</small></span>
         <b class="mg-num" id="blog-rank-num">6</b>
       </a>
+      <button type="button" class="mg-btn mg-clip" id="mng-clip" aria-label="클립 보관함 열기 (릴스 영상 저장)">
+        <span class="mg-ic ic-clip"><svg class="i"><use href="#i-reel"/></svg></span>
+        <span class="mg-tx">클립<small class="mg-sub">릴스 영상 보관 · 저장</small></span>
+        <b class="mg-num" id="clip-num">39</b>
+      </button>
     </div>
   </div>
 </div>
@@ -4496,6 +4547,11 @@
     if(placeBtn) placeBtn.addEventListener('click', function(){
       mng.close();
       if(window.__placeMenu) window.__placeMenu.open();
+    });
+    var clipBtn = document.getElementById('mng-clip');
+    if(clipBtn) clipBtn.addEventListener('click', function(){
+      mng.close();
+      if(window.__clipModal) window.__clipModal.open();
     });
     mng.modal.querySelectorAll('a.mg-btn').forEach(function(a){
       a.addEventListener('click', function(){ setTimeout(mng.close, 60); });
@@ -4909,6 +4965,304 @@
 })();
 </script>
 <!-- ===== 인스타 릴스 대기열 SCRIPT END ===== -->
+
+<!-- ===== 클립 · 릴스 보관함 모달 ===== -->
+<div class="ins-modal" id="clip-modal" hidden role="dialog" aria-modal="true" aria-label="클립 릴스 보관함">
+  <div class="ins-m-head">
+    <div>
+      <h2>🎬 클립 · 릴스 보관함 (<span id="clip-cnt">0</span>편)</h2>
+      <div class="ins-m-sub">오래된 순 · 영상 저장 후 올린 편은 체크하세요</div>
+    </div>
+    <button type="button" class="ins-m-close" id="clip-close">닫기</button>
+  </div>
+  <div class="clip-bar">
+    <div class="clip-chips" role="tablist" aria-label="클립 필터">
+      <button type="button" class="clip-chip is-on" data-clip-filter="all">전체 <b id="clip-c-all">0</b></button>
+      <button type="button" class="clip-chip" data-clip-filter="pub">게시됨 <b id="clip-c-pub">0</b></button>
+      <button type="button" class="clip-chip" data-clip-filter="queue">대기열 <b id="clip-c-q">0</b></button>
+    </div>
+    <a class="clip-up" href="https://clipcreators.naver.com/web" target="_blank" rel="noopener">클립 업로드 ↗</a>
+    <div class="clip-tip">정보 태그: <b>포천차유리</b> · 문구를 복사해 경험 칸에 붙여넣으세요</div>
+  </div>
+  <div class="ins-m-body">
+    <div id="clip-list" style="display:flex;flex-direction:column;gap:10px"></div>
+  </div>
+</div>
+
+<div class="clip-play" id="clip-play" hidden role="dialog" aria-modal="true" aria-label="클립 영상 보기">
+  <div class="clip-play-box">
+    <div class="clip-play-hd"><span id="clip-play-ttl"></span><button type="button" id="clip-play-x">닫기</button></div>
+    <video id="clip-play-v" controls playsinline preload="metadata"></video>
+    <div class="clip-play-msg" id="clip-play-msg" hidden>미리보기를 불러오지 못했어요. 아래 버튼으로 영상을 받아 주세요.</div>
+    <a class="clip-play-dl" id="clip-play-dl" href="#" target="_blank" rel="noopener">영상 저장 / 새 탭에서 열기</a>
+  </div>
+</div>
+<div class="clip-toast" id="clip-toast" role="status" aria-live="polite"></div>
+
+<!-- ===== 클립 · 릴스 보관함 SCRIPT START ===== -->
+<script>
+(function(){
+  // 클립 · 릴스 보관함 — 오래된 순(게시됨 30편 → 대기열 9편) · work/clips_manifest.json 과 동일
+  var CLIPS = [{"no":1,"no_label":"#01","id":"morning-rear","title":"기아 모닝 · 후면유리 교환","status":"게시됨","date":"2026-11-29","duration":12.8,"size_mb":1.18,"asset_name":"01_kia_morning_rear.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/01_kia_morning_rear.mp4","thumb":"./clips/01_kia_morning_rear.jpg","desc":"포천 기아 모닝 후면유리가 파손되어 교환한 작업입니다.\n깨진 유리를 안전하게 탈거하고 차체에 남은 파편과 접착면을 깨끗이 정리한 뒤 새 후면유리를 장착했습니다.\n열선 작동과 테이핑 마감까지 확인해 출고했고, 포천·철원 방문·출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #기아모닝 #후면유리교환 #포천차유리"},{"no":2,"no_label":"#02","id":"tucson-rear","title":"현대 투싼 · 후면유리 교환","status":"게시됨","date":"2026-11-29","duration":12.8,"size_mb":0.88,"asset_name":"02_tucson_rear.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/02_tucson_rear.mp4","thumb":"./clips/02_tucson_rear.jpg","desc":"포천 현대 투싼 후면유리가 파손되어 새 유리로 교환했습니다.\n파편을 흘리지 않게 깨진 유리를 통째로 탈거하고, 프레임 접착면을 정리한 뒤 실리콘으로 정밀하게 장착했습니다.\n열선 시공과 고정 테이핑까지 마쳐 출고했으며, 포천·철원 출장도 가능합니다. 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #현대투싼 #후면유리교환 #포천차유리"},{"no":3,"no_label":"#03","id":"tip-ice-scraper","title":"성에 금속 스크레이퍼 · 유리에 흠집, 와이퍼 모터까지","status":"게시됨","date":"2026-11-30","duration":29.97,"size_mb":6.34,"asset_name":"03_tip_ice_scraper.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/03_tip_ice_scraper.mp4","thumb":"./clips/03_tip_ice_scraper.jpg","desc":"포천 겨울철 앞유리 성에, 금속 스크레이퍼로 긁으면 유리에 미세 흠집이 남고 얼어붙은 와이퍼를 억지로 켜면 모터까지 상할 수 있습니다.\n시동을 걸고 송풍으로 천천히 녹이거나 제빙 스프레이를 쓰고, 와이퍼는 성에가 녹은 뒤에 켜세요.\n흠집·금이 보이면 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #겨울철차량관리 #성에제거 #와이퍼 #포천차유리"},{"no":4,"no_label":"#04","id":"tip-mirror-mount","title":"블랙박스·룸미러 거치대 · 힘으로 떼면 유리 뜯김","status":"게시됨","date":"2026-11-30","duration":29.83,"size_mb":6.29,"asset_name":"04_tip_mirror_mount.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/04_tip_mirror_mount.mp4","thumb":"./clips/04_tip_mirror_mount.jpg","desc":"포천 차량 앞유리, 블랙박스나 룸미러 거치대를 힘으로 떼면 유리 안쪽이 뜯깁니다.\n접착 부품은 전용 리무버로 천천히 분리하고 히팅선이 지나가는 자리는 특히 조심하세요. 거치대를 옮길 때도 새 위치의 선을 피해 시공하는 게 안전합니다.\n앞유리 금·파손 점검이 필요하면 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #블랙박스거치대 #룸미러 #앞유리관리 #포천차유리"},{"no":5,"no_label":"#05","id":"tip-stonechip-wash","title":"돌빵 방치 후 고압세차·히터 · 롱크랙 되는 실수","status":"게시됨","date":"2026-11-30","duration":32.77,"size_mb":5.2,"asset_name":"05_tip_stonechip_wash.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/05_tip_stonechip_wash.mp4","thumb":"./clips/05_tip_stonechip_wash.jpg","desc":"포천 앞유리에 작은 돌빵이 생겼는데 그냥 고압세차부터 하셨나요?\n세차 물줄기와 겨울 히터 열이 금 사이로 들어가면 작은 돌빵이 순식간에 롱크랙으로 번집니다. 돌빵을 발견하면 세차·히터를 잠시 미루고 상태를 먼저 확인하세요.\n금이 번지기 전 점검이 필요하면 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #돌빵 #앞유리금 #고압세차 #포천차유리"},{"no":6,"no_label":"#06","id":"tip-long-cargo","title":"각목·낚싯대 긴 짐 · 문 닫다 유리 안쪽 찍히는 실수","status":"게시됨","date":"2026-11-30","duration":30.73,"size_mb":5.26,"asset_name":"06_tip_long_cargo.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/06_tip_long_cargo.mp4","thumb":"./clips/06_tip_long_cargo.jpg","desc":"포천에서 각목·낚싯대 같은 긴 짐을 싣고 문을 세게 닫다 앞유리 안쪽이 찍히는 일이 많습니다.\n긴 짐 끝이 유리나 문틀을 건드리지 않게 고정하고, 트렁크를 닫기 전에 짐이 빠져나오지 않는지 확인하세요. 안쪽에 찍힌 충격은 나중에 금으로 번질 수 있습니다.\n파손·금이 보이면 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #화물차유리 #앞유리관리 #차량유리 #포천차유리"},{"no":7,"no_label":"#07","id":"tip-wiper-arm","title":"와이퍼 암 놓침 · 앞유리 깨지는 실수","status":"게시됨","date":"2026-11-30","duration":32.47,"size_mb":5.37,"asset_name":"07_tip_wiper_arm.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/07_tip_wiper_arm.mp4","thumb":"./clips/07_tip_wiper_arm.jpg","desc":"포천 차량 앞유리, 와이퍼 암을 세워 두고 손을 놓치면 강한 스프링 힘에 유리가 깨질 수 있습니다.\n와이퍼 날을 교체할 때는 암을 꼭 잡고 유리에 수건을 깔아 두세요. 교체가 끝나면 암은 살짝만 올려 두면 됩니다.\n금이 생겼다면 그대로 두지 말고 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #와이퍼교체 #앞유리관리 #자동차관리 #포천차유리"},{"no":8,"no_label":"#08","id":"tip-hot-water","title":"겨울철 앞유리에 뜨거운 물 · 열충격 주의","status":"게시됨","date":"2026-11-30","duration":23.53,"size_mb":4.93,"asset_name":"08_tip_hot_water.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/08_tip_hot_water.mp4","thumb":"./clips/08_tip_hot_water.jpg","desc":"포천 겨울 아침, 앞유리 성에에 뜨거운 물을 부으면 열충격으로 유리가 갈라질 수 있습니다.\n영하의 유리 표면만 급격히 팽창해 작은 돌빵이나 흠집 하나로도 앞유리 전체가 손상돼요. 시동을 걸고 열선·히터로 천천히 녹이거나 제빙 스프레이를 쓰세요.\n이미 금이 갔다면 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #겨울철차량관리 #앞유리성에 #열충격 #포천차유리"},{"no":9,"no_label":"#09","id":"sportage-nq5-rear","title":"기아 스포티지 NQ5 · 후면유리 교환","status":"게시됨","date":"2026-11-30","duration":26.62,"size_mb":1.53,"asset_name":"09_sportage_nq5_rear.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/09_sportage_nq5_rear.mp4","thumb":"./clips/09_sportage_nq5_rear.jpg","desc":"포천·철원 기아 스포티지 NQ5 후면유리가 파손되어 교환했습니다.\n남은 파편을 깨끗이 제거하고 차체 접착면을 정리한 뒤 새 후면유리를 열선 시공과 함께 장착했습니다.\n고정 테이핑과 열선 작동 확인까지 마쳐 출고했고, 방문·출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #기아스포티지NQ5 #후면유리교환 #포천차유리"},{"no":10,"no_label":"#10","id":"seltos-trunk","title":"기아 셀토스 · 트렁크 교환 후 유리 탈부착","status":"게시됨","date":"2026-11-30","duration":28.61,"size_mb":1.77,"asset_name":"10_seltos_trunk.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/10_seltos_trunk.mp4","thumb":"./clips/10_seltos_trunk.jpg","desc":"포천 기아 셀토스, 트렁크 교환 때문에 기존 후면유리를 탈부착한 작업입니다.\n기존 유리를 손상 없이 탈거해 새 트렁크 도어에 그대로 이식하고, 실리콘·고정 테이핑·열선 작동까지 확인했습니다.\n공업사 출장 탈부착도 가능하니 필요할 때 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #기아셀토스 #트렁크교환 #후면유리탈부착 #포천차유리"},{"no":11,"no_label":"#11","id":"avante-cn7-rear","title":"현대 아반떼 CN7 · 후면유리 신품 교환","status":"게시됨","date":"2026-12-01","duration":24.05,"size_mb":1.5,"asset_name":"11_avante_cn7_rear.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/11_avante_cn7_rear.mp4","thumb":"./clips/11_avante_cn7_rear.jpg","desc":"포천 현대 아반떼 CN7 후면유리가 파손되어 신품 유리로 교환했습니다.\n잔여 파편 제거부터 열선 작동·후면유리 장착·고정 테이핑까지 꼼꼼하게 마무리해 출고했습니다.\n포천·철원 지역 방문과 출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #아반떼CN7 #후면유리교환 #포천차유리"},{"no":12,"no_label":"#12","id":"porter2-bodyshop","title":"현대 포터2 · 공업사 출장 전면유리 탈부착","status":"게시됨","date":"2026-12-02","duration":25.2,"size_mb":1.76,"asset_name":"12_porter2_bodyshop.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/12_porter2_bodyshop.mp4","thumb":"./clips/12_porter2_bodyshop.jpg","desc":"포천 현대 포터2, 공업사 판금·도장 수리를 위해 출장으로 전면유리를 탈부착했습니다.\n기존 유리에 손상이 가지 않게 안전하게 탈거하고, 수리 후 새 유리를 장착해 실리콘 마감과 와이퍼 조립까지 진행했습니다.\n공업사 출장 탈부착 문의는 포천차유리로 주세요. 0507-1449-2844\n#포천자동차유리 #현대포터2 #공업사출장 #전면유리탈부착 #포천차유리"},{"no":13,"no_label":"#13","id":"qm6-front","title":"르노 QM6 · 전면유리 교환 시공","status":"게시됨","date":"2026-12-03","duration":24.67,"size_mb":1.55,"asset_name":"13_qm6_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/13_qm6_front.mp4","thumb":"./clips/13_qm6_front.jpg","desc":"포천 르노 QM6 파손된 전면유리를 교환했습니다.\n차체 프레임을 깨끗이 정리하고 전용 실리콘을 도포해 새 유리를 정밀하게 부착했습니다.\n시공 후 외관과 마감 상태를 확인해 출고했으며, 방문·출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #르노QM6 #전면유리교환 #앞유리교환 #포천차유리"},{"no":14,"no_label":"#14","id":"tucson-trunk-transplant","title":"현대 투싼 · 트렁크 교환 후 후면유리 이식","status":"게시됨","date":"2026-12-04","duration":25.18,"size_mb":1.44,"asset_name":"14_tucson_trunk_transplant.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/14_tucson_trunk_transplant.mp4","thumb":"./clips/14_tucson_trunk_transplant.jpg","desc":"포천 현대 투싼, 공업사에서 트렁크 도어를 교체한 뒤 후면유리를 이식한 작업입니다.\n기존 후면유리를 파손 없이 탈거해 새 트렁크 도어에 유격 없이 장착하고, 실링·고정 테이핑·열선 작동까지 점검했습니다.\n공업사 출장 탈부착 문의는 포천차유리로 주세요. 0507-1449-2844\n#포천자동차유리 #현대투싼 #공업사출장 #후면유리이식 #포천차유리"},{"no":15,"no_label":"#15","id":"porter2-front","title":"현대 포터2 · 전면유리 교환 시공","status":"게시됨","date":"2026-12-05","duration":23.95,"size_mb":2.02,"asset_name":"15_porter2_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/15_porter2_front.mp4","thumb":"./clips/15_porter2_front.jpg","desc":"포천 현대 포터2 전면유리를 교환한 작업입니다.\n기존 유리를 안전하게 탈거하고 새 유리를 장착해 실리콘 마감과 와이퍼 조립까지 진행했습니다.\n시공 후 마감 상태를 확인해 출고했으며, 포천·철원 출장도 가능합니다. 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #현대포터2 #전면유리교환 #포천차유리"},{"no":16,"no_label":"#16","id":"grandeur-ig-bodyshop","title":"현대 더 뉴 그랜저 IG · 공업사 출장 후면유리 탈부착","status":"게시됨","date":"2026-12-06","duration":25.61,"size_mb":1.66,"asset_name":"16_grandeur_ig_bodyshop.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/16_grandeur_ig_bodyshop.mp4","thumb":"./clips/16_grandeur_ig_bodyshop.jpg","desc":"포천 현대 더 뉴 그랜저 IG, 공업사 판금·도장 수리를 위해 후면유리를 출장 탈부착했습니다.\n기존 후면유리를 손상 없게 탈거하고 수리 완료 후 재장착해 고정 테이핑과 열선 작동까지 확인했습니다.\n공업사 출장 탈부착 문의는 포천차유리로 주세요.\n#포천자동차유리 #더뉴그랜저IG #공업사출장 #후면유리탈부착 #포천차유리"},{"no":17,"no_label":"#17","id":"tucson-ix-front","title":"현대 투싼 ix · 전면유리 교환 시공","status":"게시됨","date":"2026-12-07","duration":24.6,"size_mb":1.66,"asset_name":"17_tucson_ix_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/17_tucson_ix_front.mp4","thumb":"./clips/17_tucson_ix_front.jpg","desc":"포천 현대 투싼 ix 파손된 전면유리를 새 유리로 교환했습니다.\n기존 파손 유리를 안전하게 탈거하고, 차체 프레임 정리 후 새 유리를 정밀하게 장착했습니다.\n실리콘 마감과 고정 테이핑, 최종 점검까지 마쳐 출고했으며 방문·출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #투싼ix #전면유리교환 #앞유리교환 #포천차유리"},{"no":18,"no_label":"#18","id":"novus-se-truck","title":"대우 노부스 SE 트럭 · 공업사 출장 전면유리 교환","status":"게시됨","date":"2026-12-08","duration":24.38,"size_mb":1.56,"asset_name":"18_novus_se_truck.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/18_novus_se_truck.mp4","thumb":"./clips/18_novus_se_truck.jpg","desc":"포천 대우 노부스 SE 트럭, 공업사 출장으로 전면유리를 교환했습니다.\n파손된 앞유리와 실리콘을 제거하고 접착면 정리·프라이머 도포 후 대형 화물차 전용 유리를 장착했습니다.\n실링과 마감 최종 점검까지 마쳤으며 공업사 출장 문의는 포천차유리로 주세요.\n#포천자동차유리 #대우노부스SE #트럭전면유리 #공업사출장 #포천차유리"},{"no":19,"no_label":"#19","id":"dx220lc-front","title":"두산 DX220LC 굴삭기 · 앞유리 현장 교체","status":"게시됨","date":"2026-12-09","duration":26.94,"size_mb":15.96,"asset_name":"19_dx220lc_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/19_dx220lc_front.mp4","thumb":"./clips/19_dx220lc_front.jpg","desc":"포천·철원 현장에서 두산 DX220LC 굴삭기 앞유리를 교체했습니다.\n파손 확인부터 유리 탈거, 새 유리 장착, 실링 마감까지 현장에서 진행해 장비를 옮길 필요가 없습니다.\n접합유리라 파편이 흩어지지 않아도 시야와 진동 때문에 바로 점검이 필요해요. 중장비 출장 문의 0507-1449-2844\n#포천자동차유리 #중장비유리 #굴삭기유리 #두산DX220LC #포천차유리"},{"no":20,"no_label":"#20","id":"dx300lc5-front","title":"두산 DX300LC-5 굴삭기 · 앞유리·발판·옆유리 전체 교체","status":"게시됨","date":"2026-12-10","duration":25.87,"size_mb":11.32,"asset_name":"20_dx300lc5_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/20_dx300lc5_front.mp4","thumb":"./clips/20_dx300lc5_front.jpg","desc":"포천·철원 현장에서 두산 DX300LC-5 굴삭기 앞유리·발판·옆유리를 한 번에 교체했습니다.\n장비 세우는 시간을 줄이려 3곳을 한 번에 탈거·장착하고 실링과 마감까지 점검했습니다.\n중장비 유리 교체는 현장 출장이 가능하니 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #중장비유리 #굴삭기유리 #두산DX300LC5 #포천차유리"},{"no":21,"no_label":"#21","id":"tip-emergency-tape","title":"측·후면 강화유리 파손 · 박스테이프 응급처치","status":"게시됨","date":"2026-12-11","duration":37.73,"size_mb":1.94,"asset_name":"21_tip_emergency_tape.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/21_tip_emergency_tape.mp4","thumb":"./clips/21_tip_emergency_tape.jpg","desc":"포천 측·후면 강화유리가 깨졌을 때, 썬팅 필름이 조각을 잡아주고 있어도 방심은 금물입니다.\n주행해야 한다면 박스테이프를 격자·십자 모양으로 붙여 조각 탈락을 막는 응급처치가 도움이 됩니다. 임시 조치 후에는 가까운 시일 안에 교체·점검을 받으세요.\n문의 0507-1449-2844\n#포천자동차유리 #강화유리 #응급처치 #차량유리 #포천차유리"},{"no":22,"no_label":"#22","id":"bongo3-front","title":"기아 봉고3 · 전면유리 교환 실시공","status":"게시됨","date":"2026-12-14","duration":40.2,"size_mb":5.81,"asset_name":"22_bongo3_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/22_bongo3_front.mp4","thumb":"./clips/22_bongo3_front.jpg","desc":"포천 기아 봉고3 전면유리가 파손되어 실시공으로 교환했습니다.\n작업 전 상태 확인부터 깨진 유리 탈거, 파손 부위 확인, 실리콘 작업, 새 유리 장착, 완료 점검까지 6단계로 진행했습니다.\n화물차 전면유리 교환 문의는 포천차유리로 주세요. 0507-1449-2844\n#포천자동차유리 #기아봉고3 #화물차유리 #전면유리교환 #포천차유리"},{"no":23,"no_label":"#23","id":"kona-backdoor","title":"현대 코나 · 공업사 출장 백도어 유리 교체","status":"게시됨","date":"2026-12-16","duration":20.87,"size_mb":3.87,"asset_name":"23_kona_backdoor.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/23_kona_backdoor.mp4","thumb":"./clips/23_kona_backdoor.jpg","desc":"포천 현대 코나 백도어 유리가 파손되어 공업사 출장으로 교체했습니다.\n파손된 백도어 유리를 탈거하고 새 유리를 장착해 실리콘 마감과 고정 테이핑까지 진행했습니다.\n백도어 유리 교체·공업사 출장 문의는 포천차유리로 주세요. 0507-1449-2844\n#포천자동차유리 #현대코나 #백도어유리 #공업사출장 #포천차유리"},{"no":24,"no_label":"#24","id":"crack-check-guide","title":"앞유리 돌빵·실금, 교체해야 하는 3가지 기준","status":"게시됨","date":"2026-12-21","duration":19.1,"size_mb":7.32,"asset_name":"24_crack_check_guide.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/24_crack_check_guide.mp4","thumb":"./clips/24_crack_check_guide.jpg","desc":"포천 앞유리에 돌빵이나 실금이 보이는데 그냥 타도 될까요?\n운전석 시야를 가리는 금, 10cm 넘게 번진 금, 운전자·선루프·프로젝트존에 난 금은 바로 교체가 안전합니다.\n주행 진동에 금은 더 번지니 초기에 확인하세요. 점검 문의 0507-1449-2844\n#포천자동차유리 #앞유리금 #돌빵 #전면유리교환 #포천차유리"},{"no":25,"no_label":"#25","id":"casper-cargo-drop","title":"현대 캐스퍼 · 앞유리 교환 (대형화물 낙하물 충격)","status":"게시됨","date":"2026-12-23","duration":29.17,"size_mb":12.6,"asset_name":"25_casper_cargo_drop.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/25_casper_cargo_drop.mp4","thumb":"./clips/25_casper_cargo_drop.jpg","desc":"포천 현대 캐스퍼 앞유리, 고속도로 주행 중 대형화물 낙하물 충격으로 파손되어 교환했습니다.\n파손 부위 확인부터 앞유리 탈거, 실리콘 정리, 새 유리 장착, 마감 점검까지 순서대로 진행했습니다.\n낙하물·돌빵으로 유리가 파손됐다면 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #현대캐스퍼 #낙하물사고 #앞유리교환 #포천차유리"},{"no":26,"no_label":"#26","id":"sorento-front","title":"기아 쏘렌토 · 앞유리 교환","status":"게시됨","date":"2026-12-25","duration":19.8,"size_mb":7.56,"asset_name":"26_sorento_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/26_sorento_front.mp4","thumb":"./clips/26_sorento_front.jpg","desc":"포천·철원 기아 쏘렌토 앞유리에 금이 가 교환했습니다.\n파손 유리를 깔끔하게 탈거하고 차체 프레임을 정리한 뒤 실리콘 도포·정밀 장착까지 진행했습니다.\n주행 진동으로 금이 번지기 전에 점검받으세요. 방문·출장 문의 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #기아쏘렌토 #앞유리교환 #포천차유리"},{"no":27,"no_label":"#27","id":"sonata-bottom-crack","title":"현대 LF 쏘나타 · 앞유리 하단부 크랙 교환","status":"게시됨","date":"2026-12-28","duration":30.33,"size_mb":13.13,"asset_name":"27_sonata_bottom_crack.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/27_sonata_bottom_crack.mp4","thumb":"./clips/27_sonata_bottom_crack.jpg","desc":"포천 현대 LF 쏘나타 앞유리 하단부에 크랙이 생겨 교환했습니다.\n열충격으로 하단부 크랙이 좌우로 번지기 전에 파손 유리를 탈거하고 새 앞유리를 장착했습니다.\n안 보이는 자리라도 번지면 위험하니 초기에 확인하세요. 문의 0507-1449-2844\n#포천자동차유리 #LF쏘나타 #앞유리하단크랙 #전면유리교환 #포천차유리"},{"no":28,"no_label":"#28","id":"porter2-bongo3-calcium","title":"포터2·봉고3 · 앞유리 하단 부식 (염화칼슘 주의)","status":"게시됨","date":"2026-12-28","duration":44.6,"size_mb":17.89,"asset_name":"28_porter2_bongo3_calcium_rust.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/28_porter2_bongo3_calcium_rust.mp4","thumb":"./clips/28_porter2_bongo3_calcium_rust.jpg","desc":"포천·철원 포터2·봉고3 앞유리 하단 부식, 겨울 염화칼슘이 원인입니다.\n유리 아래 틈에 고인 부식이 철판을 빠르게 키우고 녹이 유리를 밀어 올려 파손까지 이어집니다.\n주행 후 하단 틈을 씻어내고 건조해 주세요. 교환 시 녹 정리·방청 처리까지 포천차유리에서 도와드립니다. 0507-1449-2844\n#포천자동차유리 #철원자동차유리 #포터2 #봉고3 #염화칼슘"},{"no":29,"no_label":"#29","id":"recall-check","title":"내 차 리콜·무상수리 · 10초 만에 확인하는 법","status":"게시됨","date":"2026-12-29","duration":40.37,"size_mb":13.27,"asset_name":"29_recall_check.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/29_recall_check.mp4","thumb":"./clips/29_recall_check.jpg","desc":"포천 차주분들, 내 차가 제조사 리콜이나 무상수리 대상인지 먼저 확인해 보세요.\n선루프·유리 접착부터 엔진·냉각수까지 몰라서 놓치기 쉬운 무상수리 항목이 꽤 많습니다.\n국토교통부 자동차리콜센터에 차량번호만 입력하면 바로 확인되고, 네이버에서 포천차유리를 검색해 플레이스 소식에서도 볼 수 있어요.\n#포천자동차유리 #자동차리콜 #무상수리 #차량관리 #포천차유리"},{"no":30,"no_label":"#30","id":"carnival-glx-tint-catch","title":"기아 그랜드 카니발 GLX · 후면유리 교환 (썬팅 비산 방지)","status":"게시됨","date":"2026-12-31","duration":34.4,"size_mb":16.77,"asset_name":"30_carnival_glx_tint_catch.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/30_carnival_glx_tint_catch.mp4","thumb":"./clips/30_carnival_glx_tint_catch.jpg","desc":"포천 기아 그랜드 카니발 GLX 후면 강화유리가 파손되어 교환했습니다.\n강화유리는 썬팅 필름이 파편을 잡아줘 비산을 막아주지만, 파손된 유리는 안전하게 탈거해 새 유리로 교환했습니다.\n후면유리 교환 시 열선과 고정 테이핑, 썬팅 상태까지 확인해 출고합니다. 문의 0507-1449-2844\n#포천자동차유리 #그랜드카니발 #후면유리교환 #강화유리 #포천차유리"},{"no":31,"no_label":"#31","id":"porter2-new-front","title":"현대 포터2 · 앞유리 교환 (새 스타일)","status":"대기열","date":null,"duration":20.53,"size_mb":7.42,"asset_name":"31_porter2_new_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/31_porter2_new_front.mp4","thumb":"./clips/31_porter2_new_front.jpg","desc":"포천 현대 포터2 앞유리가 파손되어 교환한 작업입니다.\n파손된 앞유리를 안전하게 탈거해 접착면을 정리하고, 실리콘 도포 후 새 유리를 장착했습니다.\n교체 후 마감과 와이퍼 조립까지 확인해 출고했으며, 방문·출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #현대포터2 #화물차유리 #앞유리교환 #포천차유리"},{"no":32,"no_label":"#32","id":"new-carnival-backdoor","title":"기아 더 뉴 카니발 · 백도어 유리 탈부착 (공업사 출장)","status":"대기열","date":null,"duration":31.47,"size_mb":12.76,"asset_name":"32_new_carnival_backdoor.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/32_new_carnival_backdoor.mp4","thumb":"./clips/32_new_carnival_backdoor.jpg","desc":"포천 기아 더 뉴 카니발, 공업사 출장으로 백도어 유리를 탈부착한 작업입니다.\n수리 전 백도어 유리를 손상 없이 탈거하고, 도장·판금 수리 후 깨끗이 정리한 접착면에 새 유리를 장착했습니다.\n유격과 마감까지 확인해 출고했으며, 공업사 출장 문의는 포천차유리로 주세요.\n#포천자동차유리 #더뉴카니발 #백도어유리 #공업사출장 #포천차유리"},{"no":33,"no_label":"#33","id":"dx400lc7-logging-crack","title":"디벨론 DX400LC-7 · 굴삭기 앞유리 교환 (벌목 파편 크랙)","status":"대기열","date":null,"duration":32.5,"size_mb":16.87,"asset_name":"33_dx400lc7_logging_crack.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/33_dx400lc7_logging_crack.mp4","thumb":"./clips/33_dx400lc7_logging_crack.jpg","desc":"포천·철원 현장에서 디벨론 DX400LC-7 굴삭기 앞유리, 벌목 파편에 맞아 생긴 크랙을 교환했습니다.\n파손 유리를 통째로 탈거하고 접착면을 정리해 새 접합유리를 장착·실링 마감했습니다.\n장비를 옮기지 않고 현장 출장이 가능합니다. 중장비 유리 문의 0507-1449-2844\n#포천자동차유리 #중장비유리 #디벨론DX400LC7 #굴삭기유리 #포천차유리"},{"no":34,"no_label":"#34","id":"grandeur-gn7-front","title":"현대 디 올 뉴 그랜저 GN7 · 앞유리 교환 (8컷)","status":"대기열","date":null,"duration":33.9,"size_mb":10.89,"asset_name":"34_grandeur_gn7_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/34_grandeur_gn7_front.mp4","thumb":"./clips/34_grandeur_gn7_front.jpg","desc":"포천 현대 디 올 뉴 그랜저 GN7 앞유리에 금이 가 교환했습니다.\n파손 유리를 깔끔하게 탈거하고 프레임을 정리한 뒤 실리콘 도포·정밀 장착까지 진행했습니다.\n주행 진동으로 금이 더 번지기 전에 점검받으세요. 방문·출장 문의 0507-1449-2844\n#포천자동차유리 #그랜저GN7 #디올뉴그랜저 #앞유리교환 #포천차유리"},{"no":35,"no_label":"#35","id":"grandeur-ig-bodyshop-8cut","title":"현대 더 뉴 그랜저 IG · 후면유리·뒤 삼각유리 탈부착 (8컷)","status":"대기열","date":null,"duration":35.5,"size_mb":16.58,"asset_name":"35_grandeur_ig_bodyshop_8cut.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/35_grandeur_ig_bodyshop_8cut.mp4","thumb":"./clips/35_grandeur_ig_bodyshop_8cut.jpg","desc":"포천 현대 더 뉴 그랜저 IG, 공업사 판금·도장 수리를 위해 후면유리와 뒤 삼각유리를 탈부착했습니다.\n두 유리를 손상 없이 탈거하고, 수리 후 실리콘으로 재장착해 열선까지 확인했습니다.\n공업사 출장 탈부착 문의는 포천차유리로 주세요. 0507-1449-2844\n#포천자동차유리 #더뉴그랜저IG #후면유리 #삼각유리 #공업사출장"},{"no":36,"no_label":"#36","id":"porter2-freezer-front","title":"현대 포터2 냉동탑차 · 앞유리 교환 (새 스타일 6컷)","status":"대기열","date":null,"duration":24.8,"size_mb":9.44,"asset_name":"36_porter2_freezer_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/36_porter2_freezer_front.mp4","thumb":"./clips/36_porter2_freezer_front.jpg","desc":"포천 현대 포터2 냉동탑차 앞유리가 파손되어 교환했습니다.\n깨진 앞유리를 탈거하고 차체 프레임을 정리한 뒤 새 유리를 장착해 실리콘 마감과 고정 테이핑까지 확인했습니다.\n냉동탑차도 방문·출장 시공이 가능하니 포천차유리로 문의 주세요. 0507-1449-2844\n#포천자동차유리 #현대포터2 #냉동탑차 #앞유리교환 #포천차유리"},{"no":37,"no_label":"#37","id":"carnival-rear-5step","title":"기아 그랜드 카니발 · 후면 강화유리 교환·썬팅 (5단계)","status":"대기열","date":null,"duration":33.2,"size_mb":13.12,"asset_name":"37_carnival_rear_5step.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/37_carnival_rear_5step.mp4","thumb":"./clips/37_carnival_rear_5step.jpg","desc":"포천 기아 그랜드 카니발 후면 강화유리가 파손되어 교환하고 썬팅까지 마친 작업입니다.\n강화유리는 썬팅 필름이 파편을 잡아줘 비산을 막아주지만, 파손 시 새 유리 교환이 필요합니다.\n유리 교환부터 실리콘 마감, 썬팅까지 5단계로 진행했습니다. 문의 0507-1449-2844\n#포천자동차유리 #그랜드카니발 #후면유리교환 #강화유리 #뒷유리썬팅"},{"no":38,"no_label":"#38","id":"g80-edge-crack","title":"제네시스 G80 · 앞유리 모서리 크랙 교환","status":"대기열","date":null,"duration":27.87,"size_mb":11.1,"asset_name":"38_g80_edge_crack.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/38_g80_edge_crack.mp4","thumb":"./clips/38_g80_edge_crack.jpg","desc":"포천 제네시스 G80 앞유리 모서리에 크랙이 생겨 교환했습니다.\n모서리 쪽 금은 잘 보이지 않아 방치하기 쉬운데, 주행 충격으로 안쪽까지 번질 수 있어 새 유리로 교체했습니다.\n탈거·프레임 정리·새 유리 장착·마감까지 진행했으며 문의는 0507-1449-2844\n#포천자동차유리 #제네시스G80 #앞유리크랙 #전면유리교환 #포천차유리"},{"no":39,"no_label":"#39","id":"grandeur-ig-front","title":"현대 더 뉴 그랜저 IG · 전면유리 교환 (1080p 8컷)","status":"대기열","date":null,"duration":46.33,"size_mb":24.31,"asset_name":"39_grandeur_ig_front.mp4","url":"https://github.com/djarudtlr111-code/Pocheon-car/releases/download/clips-v1/39_grandeur_ig_front.mp4","thumb":"./clips/39_grandeur_ig_front.jpg","desc":"포천 현대 더 뉴 그랜저 IG 전면유리가 파손되어 교환했습니다.\n파손 유리를 통째로 탈거하고 차체 프레임을 깨끗이 정리한 뒤 새 앞유리를 장착했습니다.\n실리콘 마감과 새 유리 장착 완료까지 점검해 출고했고, 방문·출장 모두 가능합니다. 0507-1449-2844\n#포천자동차유리 #더뉴그랜저IG #전면유리교환 #앞유리교환 #포천차유리"}];
+  var K_DONE = 'pocheon_admin_clip_done_v1';
+  var modal = document.getElementById('clip-modal');
+  var closeBtn = document.getElementById('clip-close');
+  var listEl = document.getElementById('clip-list');
+  var cntEl = document.getElementById('clip-cnt');
+  var numEl = document.getElementById('clip-num');
+  var cAll = document.getElementById('clip-c-all');
+  var cPub = document.getElementById('clip-c-pub');
+  var cQ = document.getElementById('clip-c-q');
+  var toastEl = document.getElementById('clip-toast');
+  var playEl = document.getElementById('clip-play');
+  var playV = document.getElementById('clip-play-v');
+  var playTtl = document.getElementById('clip-play-ttl');
+  var playMsg = document.getElementById('clip-play-msg');
+  var playDl = document.getElementById('clip-play-dl');
+  var playX = document.getElementById('clip-play-x');
+  if(!modal || !listEl) return;
+
+  var filter = 'all';
+  var toastTimer = null;
+
+  function readDone(){
+    try{
+      var a = JSON.parse(localStorage.getItem(K_DONE) || '[]');
+      return Array.isArray(a) ? a : [];
+    }catch(e){ return []; }
+  }
+  function writeDone(arr){
+    try{ localStorage.setItem(K_DONE, JSON.stringify(arr.slice(-200))); }catch(e){}
+  }
+  function isDone(id){ return readDone().indexOf(id) >= 0; }
+  function doneToggle(id){
+    var a = readDone();
+    var i = a.indexOf(id);
+    if(i >= 0) a.splice(i, 1); else a.push(id);
+    writeDone(a);
+  }
+  function showToast(msg){
+    if(!toastEl) return;
+    toastEl.textContent = msg || '';
+    toastEl.classList.add('show');
+    if(toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.classList.remove('show'); }, 2200);
+  }
+  function legacyCopy(text){
+    try{
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try{ ta.setSelectionRange(0, text.length); }catch(e){}
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    }catch(e){ return false; }
+  }
+  function copyText(text){
+    return new Promise(function(resolve){
+      if(navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext){
+        navigator.clipboard.writeText(text).then(function(){ resolve(true); }, function(){ resolve(legacyCopy(text)); });
+      } else {
+        resolve(legacyCopy(text));
+      }
+    });
+  }
+  function fmtMeta(it){
+    var d = Number(it.duration || 0);
+    var ds = (Math.round(d * 10) / 10).toString().replace(/\.0$/, '');
+    return ds + '초 · ' + it.size_mb + 'MB';
+  }
+  function updateBadge(){
+    var done = readDone();
+    var remain = CLIPS.filter(function(it){ return done.indexOf(it.id) < 0; }).length;
+    if(numEl){ numEl.textContent = String(remain); numEl.hidden = remain === 0; }
+    cAll.textContent = String(CLIPS.length);
+    cPub.textContent = String(CLIPS.filter(function(it){ return it.status === '게시됨'; }).length);
+    cQ.textContent = String(CLIPS.filter(function(it){ return it.status === '대기열'; }).length);
+  }
+  function openPlay(it){
+    if(!playEl) return;
+    playTtl.textContent = it.no_label + ' ' + it.title;
+    playDl.href = it.url;
+    playMsg.hidden = true;
+    playV.poster = it.thumb;
+    playV.src = it.url;
+    playEl.hidden = false;
+    try{ var pr = playV.play(); if(pr && pr.catch) pr.catch(function(){}); }catch(e){}
+  }
+  function closePlay(){
+    if(!playEl || playEl.hidden) return;
+    try{ playV.pause(); }catch(e){}
+    playV.removeAttribute('src');
+    try{ playV.load(); }catch(e){}
+    playEl.hidden = true;
+  }
+  function render(){
+    var done = readDone();
+    var items = CLIPS.filter(function(it){
+      if(filter === 'pub') return it.status === '게시됨';
+      if(filter === 'queue') return it.status === '대기열';
+      return true;
+    });
+    cntEl.textContent = String(items.length);
+    listEl.innerHTML = '';
+    if(!items.length){
+      var emp = document.createElement('div');
+      emp.className = 'clip-empty';
+      emp.textContent = '해당하는 클립이 없어요.';
+      listEl.appendChild(emp);
+      updateBadge();
+      return;
+    }
+    items.forEach(function(it){
+      var card = document.createElement('div');
+      card.className = 'clip-item' + (done.indexOf(it.id) >= 0 ? ' is-done' : '');
+      card.setAttribute('data-id', it.id);
+      card.setAttribute('data-status', it.status === '게시됨' ? 'pub' : 'queue');
+
+      // 왼쪽 세로 썸네일 (탭하면 인라인 재생)
+      var tbtn = document.createElement('button');
+      tbtn.type = 'button';
+      tbtn.className = 'clip-thumb-btn';
+      tbtn.setAttribute('aria-label', it.title + ' 영상 보기');
+      var img = document.createElement('img');
+      img.className = 'clip-thumb';
+      img.src = it.thumb;
+      img.alt = it.title + ' 썸네일';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      tbtn.appendChild(img);
+      tbtn.addEventListener('click', function(){ openPlay(it); });
+
+      var info = document.createElement('div');
+      info.className = 'clip-info';
+
+      var top = document.createElement('div');
+      top.className = 'clip-top';
+      var no = document.createElement('span');
+      no.className = 'clip-no';
+      no.textContent = it.no_label;
+      top.appendChild(no);
+      var badge = document.createElement('span');
+      badge.className = 'clip-badge ' + (it.status === '게시됨' ? 'pub' : 'queue');
+      badge.textContent = it.status;
+      top.appendChild(badge);
+      var dt = document.createElement('span');
+      dt.className = 'clip-date';
+      dt.textContent = it.date ? it.date : '업로드 대기';
+      top.appendChild(dt);
+      info.appendChild(top);
+
+      var ttl = document.createElement('div');
+      ttl.className = 'clip-title';
+      ttl.textContent = it.title;
+      info.appendChild(ttl);
+
+      var meta = document.createElement('div');
+      meta.className = 'clip-meta';
+      meta.textContent = fmtMeta(it);
+      info.appendChild(meta);
+
+      // 경험 문구 1줄 미리보기 (탭하면 펼침)
+      var exp = document.createElement('button');
+      exp.type = 'button';
+      exp.className = 'clip-exp';
+      exp.textContent = it.desc;
+      exp.title = '경험 문구 펼치기';
+      exp.addEventListener('click', function(){ exp.classList.toggle('is-open'); });
+      info.appendChild(exp);
+
+      var acts = document.createElement('div');
+      acts.className = 'clip-acts';
+
+      var save = document.createElement('a');
+      save.className = 'clip-btn-save';
+      save.href = it.url;
+      save.setAttribute('download', it.asset_name);
+      save.setAttribute('target', '_blank');
+      save.setAttribute('rel', 'noopener');
+      save.textContent = '영상 저장';
+      save.setAttribute('aria-label', it.title + ' 영상 저장');
+
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'clip-btn-copy';
+      copyBtn.textContent = '문구 복사';
+      copyBtn.setAttribute('aria-label', it.title + ' 경험 문구 복사');
+      copyBtn.addEventListener('click', function(){
+        copyText(it.desc).then(function(ok){
+          if(ok) showToast('경험 문구 복사됨! 클립에 붙여넣기 하세요');
+          else {
+            if(!exp.classList.contains('is-open')) exp.classList.add('is-open');
+            showToast('복사가 안 됐어요 · 펼쳐진 문구를 길게 눌러 복사해 주세요');
+          }
+        });
+      });
+
+      var doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'clip-btn-done';
+      var d0 = done.indexOf(it.id) >= 0;
+      doneBtn.textContent = d0 ? '✓ 올림' : '올림';
+      doneBtn.setAttribute('aria-pressed', d0 ? 'true' : 'false');
+      doneBtn.setAttribute('aria-label', it.title + ' 클립 올림 표시');
+      doneBtn.addEventListener('click', function(){
+        doneToggle(it.id);
+        var dd = isDone(it.id);
+        doneBtn.textContent = dd ? '✓ 올림' : '올림';
+        doneBtn.setAttribute('aria-pressed', dd ? 'true' : 'false');
+        card.classList.toggle('is-done', dd);
+        updateBadge();
+        showToast(dd ? '올림 체크 · ' + it.no_label : '올림 체크 해제 · ' + it.no_label);
+      });
+
+      acts.appendChild(save);
+      acts.appendChild(copyBtn);
+      acts.appendChild(doneBtn);
+      info.appendChild(acts);
+
+      card.appendChild(tbtn);
+      card.appendChild(info);
+      listEl.appendChild(card);
+    });
+    updateBadge();
+  }
+
+  modal.querySelectorAll('.clip-chip').forEach(function(ch){
+    ch.addEventListener('click', function(){
+      filter = ch.getAttribute('data-clip-filter') || 'all';
+      modal.querySelectorAll('.clip-chip').forEach(function(c2){ c2.classList.toggle('is-on', c2 === ch); });
+      render();
+    });
+  });
+
+  function openClip(){ render(); modal.hidden = false; }
+  function closeClip(){ closePlay(); modal.hidden = true; }
+  if(closeBtn) closeBtn.addEventListener('click', closeClip);
+  document.addEventListener('keydown', function(ev){
+    if(ev.key !== 'Escape') return;
+    if(playEl && !playEl.hidden){ closePlay(); ev.preventDefault(); }
+    else if(!modal.hidden){ closeClip(); ev.preventDefault(); }
+  });
+  playX.addEventListener('click', closePlay);
+  playEl.addEventListener('click', function(ev){ if(ev.target === playEl) closePlay(); });
+  playV.addEventListener('error', function(){ if(playV.getAttribute('src')) playMsg.hidden = false; });
+  playV.addEventListener('loadedmetadata', function(){ playMsg.hidden = true; });
+
+  window.__clipModal = { open: openClip, close: closeClip, render: render };
+  updateBadge();
+})();
+</script>
+<!-- ===== 클립 · 릴스 보관함 SCRIPT END ===== -->
+
 
 <!-- ===== 영수증 리뷰 QR 모달 ===== -->
 <div class="rv-modal" id="rv-qr-modal" hidden role="dialog" aria-modal="true" aria-label="영수증 리뷰 QR">
