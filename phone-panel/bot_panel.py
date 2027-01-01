@@ -2564,6 +2564,12 @@ BLOG_RANK_LABEL = (BLOG_RANK_KEYWORDS[0] if len(BLOG_RANK_KEYWORDS) == 1
                    else f"핵심 {len(BLOG_RANK_KEYWORDS)}개")
 BLOG_RANK_KEYWORD = BLOG_RANK_LABEL          # 하위 호환 별칭 (요약 라벨)
 BLOG_RANK_KEYWORD_GAP = 1.0                   # 키워드 사이 간격(초) — 네이버 부하 방지
+# v52: 네이버 PC 통합검색 1페이지의 '블로그 결과' 영역 코드.
+#  2027-01-01 실측: 같은 페이지라도 키워드에 따라 우리 글이 urB_b1R 뿐 아니라
+#  urB_boR · urB_coR 에 놓인다(셋 다 블로그 글 카드). 셋 다 세어야 실제 1페이지 노출과 맞는다.
+BLOG_RANK_BLOG_AREAS = ("urB_b1R", "urB_boR", "urB_coR")
+# v52: 측정 규칙 버전 — 규칙이 바뀌기 전 기록(rules 다름·없음)과는 변동을 비교하지 않는다.
+BLOG_RANK_RULES_REV = 2
 BLOG_RANK_BLOG_IDS = ("pocheon_car", "dja980")     # 블로그 주소(pocheon_car) · 네이버 아이디(dja980)
 BLOG_RANK_SLOT_TIMES = ((9, 20), (18, 20))         # KST 09:20 · 18:20 하루 2회
 BLOG_RANK_STARTUP_DELAY = 60                        # 기동 60초 후 1회
@@ -2694,9 +2700,10 @@ def load_blog_rank() -> dict:
 
     v51: keywords({키워드: 건수}) 를 함께 읽는다. keywords 가 없던 v50 이전 파일도
          빈 dict 로 안전하게 읽는다.
+    v52: rules(측정 규칙 버전, 없으면 0) 도 읽는다.
     """
     base = {"count": None, "checked_at": "", "keyword": BLOG_RANK_LABEL,
-            "keywords": {}, "ok": False, "error": ""}
+            "keywords": {}, "rules": 0, "ok": False, "error": ""}
     try:
         if BLOG_RANK_FILE.exists():
             data = json.loads(BLOG_RANK_FILE.read_text(encoding="utf-8", errors="replace"))
@@ -2720,6 +2727,9 @@ def load_blog_rank() -> dict:
                         if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0:
                             clean[ks] = int(v)
                     out["keywords"] = clean
+                rv = data.get("rules")
+                if not isinstance(rv, bool) and isinstance(rv, (int, float)) and math.isfinite(rv) and rv >= 0:
+                    out["rules"] = int(rv)
                 out["ok"] = bool(data.get("ok"))
                 out["error"] = str(data.get("error") or "")
                 return out
@@ -2799,7 +2809,7 @@ def parse_blog_rank(html_text: str, blog_ids: tuple | list = BLOG_RANK_BLOG_IDS)
     """네이버 통합검색 첫 페이지 HTML 에서 우리 블로그 글 노출 목록(고유 글번호)을 뽑는다.
 
     기준(관리자 타일 `블로그 N` 과 동일):
-      · 첫 페이지 '블로그' 결과 목록(data-meta-area="urB_b1R") 의 글 링크
+      · 첫 페이지 '블로그' 결과 영역(urB_b1R · v52 보완: urB_boR · urB_coR) 의 글 링크
       · 같은 페이지 '이미지' 블록(data-image-viewer-list, data-meta-area="urB_imM") 에 걸린 우리 글
     고유 글번호로 합산한다. 블로그 홈 프로필 카드(글번호 없음)는 세지 않는다.
     """
@@ -2823,10 +2833,11 @@ def parse_blog_rank(html_text: str, blog_ids: tuple | list = BLOG_RANK_BLOG_IDS)
         return last
 
     # 1) '블로그' 결과 목록 앵커 (글 링크만 — 프로필 카드 링크는 글번호가 없어 걸리지 않는다)
+    #    v52: 통합검색 1페이지의 블로그 결과 영역(urB_b1R · urB_boR · urB_coR)을 모두 센다
     for m in re.finditer(r'<a\b[^>]*?href=["\']https?://(?:www\.)?blog\.naver\.com/([A-Za-z0-9_]+)/(\d+)["\']', text):
         if m.group(1).lower() not in ids:
             continue
-        if areas and area_at(m.start()) != "urB_b1R":
+        if areas and area_at(m.start()) not in BLOG_RANK_BLOG_AREAS:
             continue
         add(m.group(2))
 
@@ -2905,6 +2916,7 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None,
                 "checked_at": prev.get("checked_at") or "",
                 "keyword": prev.get("keyword") or label,
                 "keywords": dict(prev.get("keywords") or {}),
+                "rules": int(prev.get("rules") or 0),
                 "ok": False,
                 "error": (prev.get("error") or f"차단기 열림 ({_BLOG_RANK_CB.reason})")[:200],
                 "skipped": True,
@@ -2931,6 +2943,7 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None,
                 "checked_at": t.strftime("%m-%d %H:%M"),
                 "keyword": label,
                 "keywords": counts,
+                "rules": BLOG_RANK_RULES_REV,
                 "ok": True,
                 "error": "",
             }
@@ -2946,6 +2959,7 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None,
                 "checked_at": prev.get("checked_at") or "",
                 "keyword": prev.get("keyword") or label,
                 "keywords": dict(prev.get("keywords") or {}),
+                "rules": int(prev.get("rules") or 0),
                 "ok": False,
                 "error": err[:200],
             }
@@ -2963,11 +2977,14 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None,
         # v50: 성공적으로 측정됐고, 직전 성공값(같은 키워드·정수 count)이 있으며, 건수가 바뀐 경우에만 알린다.
         #  · 첫 측정(prev.count None)·같은 값·조회/파싱 실패·키워드 변경 때는 보내지 않는다.
         #  · v51: 라벨이 '포천 차유리' → '핵심 4개' 로 바뀌는 첫 전환은 키워드 불일치라 알림이 나가지 않는다.
+        #  · v52: 측정 규칙(rules)이 바뀌기 전 기록과도 비교하지 않는다(같은 라벨이라도 기준이 달라 가짜 변동 방지).
         prev_count = prev.get("count")
         prev_ok = bool(prev.get("ok"))
         prev_keyword = str(prev.get("keyword") or "")
+        prev_rules = int(prev.get("rules") or 0)
         if (measured and prev_ok and isinstance(prev_count, int) and not isinstance(prev_count, bool)
-                and prev_keyword == label and record.get("count") != prev_count):
+                and prev_keyword == label and prev_rules == BLOG_RANK_RULES_REV
+                and record.get("count") != prev_count):
             try:
                 _notify_blog_rank_change(label, prev_count, record["count"], record["checked_at"],
                                          sender=sender, keywords=record.get("keywords"))
