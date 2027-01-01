@@ -4630,7 +4630,13 @@
         if(d && typeof d.count === 'number' && isFinite(d.count) && d.count >= 0){
           el.textContent = String(Math.round(d.count));
           el.setAttribute('data-blog-rank-checked', d.checked_at || '');
-          if(d.checked_at) el.title = '포천 차유리 · ' + d.checked_at + ' 확인';
+          if(d.checked_at){
+            if(d.keywords && typeof d.keywords === 'object' && !Array.isArray(d.keywords) && Object.keys(d.keywords).length){
+              el.title = Object.keys(d.keywords).map(function(k){ return k + ' ' + d.keywords[k]; }).join(' · ') + ' (' + d.checked_at + ')';
+            } else {
+              el.title = String(d.keyword || '포천 차유리') + ' · ' + d.checked_at + ' 확인';
+            }
+          }
         }
       })
       .catch(function(){ clearTimeout(timer); });

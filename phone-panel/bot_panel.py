@@ -2530,14 +2530,40 @@ def start_blog_watcher() -> None:
     threading.Thread(target=blog_watch_loop, daemon=True, name="seonsim-blog").start()
 
 
-# ---------------------------------------------------------------- v40: 네이버 블로그 상위노출 숫자 (포천 차유리 · 통합검색 첫 페이지)
+# ---------------------------------------------------------------- v40: 네이버 블로그 상위노출 숫자 (통합검색 첫 페이지)
 #  · 공기계가 하루 1~2회(기동 60초 후 1회 + 매일 KST 09:20 · 18:20) 로그인 없이 PC 통합검색
 #    첫 페이지를 읽어, '블로그' 결과 목록 + '이미지' 블록에 걸린 우리 블로그 글(dja980 =
 #    blog.naver.com/pocheon_car)을 고유 글번호로 합산해 blog_rank.json 에 저장한다.
 #    (관리자 타일 `블로그 N` 과 같은 기준 — 블로그 홈 프로필 카드는 글번호가 없어 세지 않는다)
+#  · v51: 핵심 키워드 4개(포천 차유리 · 포천 자동차유리 · 포천 중장비유리 · 포천 굴삭기유리)를
+#    순차 조회해 키워드별 건수(keywords)와 합계(count)를 저장한다.
 #  · 공개 저장소에 토큰·웹훅·PIN 은 넣지 않는다. blog_rank.json 은 기기 로컬 파일에만 둔다.
 BLOG_RANK_FILE = BASE_DIR / "blog_rank.json"
-BLOG_RANK_KEYWORD = os.environ.get("SEONSIM_BLOG_RANK_KEYWORD", "포천 차유리")
+
+
+# v51: 핵심 키워드 여러 개를 순차 조회해 합계(count)와 키워드별 건수(keywords)를 함께 저장한다.
+#  · SEONSIM_BLOG_RANK_KEYWORDS (쉼표 구분)로 목록을 바꿀 수 있고, 기본값은 핵심 4개.
+#  · 예전 SEONSIM_BLOG_RANK_KEYWORD(단일)만 지정된 환경은 그 키워드 1개로 하위 호환 동작한다.
+BLOG_RANK_DEFAULT_KEYWORDS = ("포천 차유리", "포천 자동차유리", "포천 중장비유리", "포천 굴삭기유리")
+
+
+def _blog_rank_env_keywords() -> tuple:
+    multi = os.environ.get("SEONSIM_BLOG_RANK_KEYWORDS")
+    if multi is not None:
+        items = tuple(x.strip() for x in multi.split(",") if x.strip())
+        if items:
+            return items
+    legacy = (os.environ.get("SEONSIM_BLOG_RANK_KEYWORD") or "").strip()
+    if legacy and multi is None:
+        return (legacy,)
+    return BLOG_RANK_DEFAULT_KEYWORDS
+
+
+BLOG_RANK_KEYWORDS = _blog_rank_env_keywords()
+BLOG_RANK_LABEL = (BLOG_RANK_KEYWORDS[0] if len(BLOG_RANK_KEYWORDS) == 1
+                   else f"핵심 {len(BLOG_RANK_KEYWORDS)}개")
+BLOG_RANK_KEYWORD = BLOG_RANK_LABEL          # 하위 호환 별칭 (요약 라벨)
+BLOG_RANK_KEYWORD_GAP = 1.0                   # 키워드 사이 간격(초) — 네이버 부하 방지
 BLOG_RANK_BLOG_IDS = ("pocheon_car", "dja980")     # 블로그 주소(pocheon_car) · 네이버 아이디(dja980)
 BLOG_RANK_SLOT_TIMES = ((9, 20), (18, 20))         # KST 09:20 · 18:20 하루 2회
 BLOG_RANK_STARTUP_DELAY = 60                        # 기동 60초 후 1회
@@ -2609,14 +2635,29 @@ def _notify_blog_rank_breaker(reason: str, cooldown_sec: float, sender=None) -> 
     return True
 
 
+def _blog_rank_breakdown(keywords) -> str:
+    """v51: {키워드: 건수} → '포천 차유리 0 · 포천 자동차유리 2 · ...' 한 줄 요약."""
+    if not isinstance(keywords, dict) or not keywords:
+        return ""
+    parts = []
+    for k, v in keywords.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        parts.append(f"{k} {int(v)}")
+    return " · ".join(parts)
+
+
 def _notify_blog_rank_change(keyword: str, prev_count: int, new_count: int,
-                             checked_at: str, sender=None) -> bool:
+                             checked_at: str, sender=None, keywords=None) -> bool:
     """v50: 상위노출 건수가 바뀌면 #네이버 방(블로그 웹훅)으로 한 줄만 알린다.
 
     · 블로그 댓글·공감 알림과 같은 대상(get_blog_webhook_target — 블로그 전용 웹훅,
       없으면 기존 주식 웹훅 폴백)으로 보낸다. #에이전트(get_agent_webhook)는 쓰지 않는다.
     · 증가/하락 문구는 실측 count 기준(prev_count → new_count). 실패해도 예외를 밖으로
       던지지 않아 blog_rank.json 저장을 막지 않는다.
+    · v51: 키워드가 2개 이상이면 둘째 줄에 키워드별 건수를 덧붙인다.
+      예) 📈 **블로그 노출 증가** · `핵심 4개` **6건 → 8건 (+2)** · 01-01 18:20
+          포천 차유리 0 · 포천 자동차유리 2 · 포천 중장비유리 2 · 포천 굴삭기유리 2
     """
     try:
         diff = int(new_count) - int(prev_count)
@@ -2626,6 +2667,8 @@ def _notify_blog_rank_change(keyword: str, prev_count: int, new_count: int,
             head = f"📉 **블로그 노출 하락** · `{keyword}` **{prev_count}건 → {new_count}건 ({diff})** · {checked_at}"
         else:
             return False
+        detail = _blog_rank_breakdown(keywords) if isinstance(keywords, dict) and len(keywords) > 1 else ""
+        content = head + ("\n" + detail if detail else "")
         webhook, _dedicated = get_blog_webhook_target()
         if sender is None and not webhook:
             print("[블로그순위] 블로그 웹훅 미설정 — 노출 변동 알림 건너뜀")
@@ -2634,7 +2677,7 @@ def _notify_blog_rank_change(keyword: str, prev_count: int, new_count: int,
             "username": BLOG_WEBHOOK_USERNAME,
             "avatar_url": BLOG_WEBHOOK_AVATAR_URL,
             "allowed_mentions": {"parse": []},
-            "content": head[:1900],
+            "content": content[:1900],
         }
         if sender is not None:
             sender(webhook, payload)
@@ -2647,20 +2690,36 @@ def _notify_blog_rank_change(keyword: str, prev_count: int, new_count: int,
 
 
 def load_blog_rank() -> dict:
-    """blog_rank.json → {count, checked_at, keyword, ok, error}. 없거나 깨졌으면 기본값."""
-    base = {"count": None, "checked_at": "", "keyword": BLOG_RANK_KEYWORD, "ok": False, "error": ""}
+    """blog_rank.json → {count, checked_at, keyword, keywords, ok, error}. 없거나 깨졌으면 기본값.
+
+    v51: keywords({키워드: 건수}) 를 함께 읽는다. keywords 가 없던 v50 이전 파일도
+         빈 dict 로 안전하게 읽는다.
+    """
+    base = {"count": None, "checked_at": "", "keyword": BLOG_RANK_LABEL,
+            "keywords": {}, "ok": False, "error": ""}
     try:
         if BLOG_RANK_FILE.exists():
             data = json.loads(BLOG_RANK_FILE.read_text(encoding="utf-8", errors="replace"))
             if isinstance(data, dict):
                 out = dict(base)
+                out["keywords"] = {}
                 c = data.get("count")
                 if isinstance(c, bool):
                     c = None
                 if isinstance(c, (int, float)) and math.isfinite(c):
                     out["count"] = int(c)
                 out["checked_at"] = str(data.get("checked_at") or "")
-                out["keyword"] = str(data.get("keyword") or BLOG_RANK_KEYWORD)
+                out["keyword"] = str(data.get("keyword") or BLOG_RANK_LABEL)
+                kw_raw = data.get("keywords")
+                if isinstance(kw_raw, dict):
+                    clean = {}
+                    for k, v in kw_raw.items():
+                        ks = str(k or "").strip()
+                        if not ks or isinstance(v, bool):
+                            continue
+                        if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0:
+                            clean[ks] = int(v)
+                    out["keywords"] = clean
                 out["ok"] = bool(data.get("ok"))
                 out["error"] = str(data.get("error") or "")
                 return out
@@ -2676,31 +2735,35 @@ def save_blog_rank(record: dict) -> None:
 
 
 def blog_rank_public(record: dict | None = None) -> dict:
-    """GET /blog_rank 공개 응답 — 숫자·시각·키워드만 (개인정보·문의·메모 등 없음)."""
+    """GET /blog_rank 공개 응답 — 숫자·시각·키워드·키워드별 건수만 (개인정보·문의·메모 등 없음)."""
     rec = record if record is not None else load_blog_rank()
+    kws = rec.get("keywords")
     return {
         "ok": bool(rec.get("ok")),
         "count": rec.get("count"),
         "checked_at": str(rec.get("checked_at") or ""),
-        "keyword": str(rec.get("keyword") or BLOG_RANK_KEYWORD),
+        "keyword": str(rec.get("keyword") or BLOG_RANK_LABEL),
+        "keywords": dict(kws) if isinstance(kws, dict) else {},
     }
 
 
 def blog_rank_status() -> dict:
     """GET /status 에 넣는 요약 (PIN 인증 필요 — error 포함)."""
     rec = load_blog_rank()
+    kws = rec.get("keywords")
     return {
         "ok": bool(rec.get("ok")),
         "count": rec.get("count"),
         "checked_at": str(rec.get("checked_at") or ""),
-        "keyword": str(rec.get("keyword") or BLOG_RANK_KEYWORD),
+        "keyword": str(rec.get("keyword") or BLOG_RANK_LABEL),
+        "keywords": dict(kws) if isinstance(kws, dict) else {},
         "error": str(rec.get("error") or ""),
     }
 
 
 def fetch_blog_rank_html(keyword: str | None = None, timeout: float = BLOG_RANK_TIMEOUT) -> str:
     """네이버 PC 통합검색 첫 페이지 HTML (로그인 없이 공개). 모바일 m.search 는 403 이라 PC 주소를 쓴다."""
-    kw = (keyword or BLOG_RANK_KEYWORD).strip()
+    kw = (keyword or BLOG_RANK_KEYWORDS[0]).strip()
     url = "https://search.naver.com/search.naver?query=" + quote(kw)
     req = urllib.request.Request(url, headers={
         "User-Agent": BLOG_RANK_UA,
@@ -2819,23 +2882,29 @@ def blog_rank_slot_due(next_slot: datetime, now: datetime | None, last_slot_key:
     return None if key == (last_slot_key or "") else key
 
 
-def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None) -> dict:
-    """상위노출 1회 확인 → blog_rank.json 저장. 실패하면 직전 성공 값(count·checked_at)을 유지한다.
+def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None, sleep_fn=None) -> dict:
+    """상위노출 1회 확인 → blog_rank.json 저장. 실패하면 직전 성공 값(count·checked_at·keywords)을 유지한다.
 
     v45: 연속 3번 실패하면 차단기가 열려 30분 → 1시간 → 2시간(상한) 쉰다.
          쉬는 동안에는 네이버를 아예 부르지 않고 직전 값을 그대로 돌려준다.
          차단기가 열리는 순간 #에이전트 웹훅으로 1건만 알린다 (6시간 쿨다운).
+    v51: 핵심 키워드(BLOG_RANK_KEYWORDS)를 순서대로 하나씩 조회해(사이 1초) 키워드별 건수
+         keywords 를 만들고, 합계 count 를 저장한다. 하나라도 실패하면 그 자리에서 멈추고
+         전체를 실패(ok=False)로 본다 — 일부만 잡힌 합계로 가짜 하락 알림이 가지 않게 한다.
     """
     with _blog_rank_lock:
         prev = load_blog_rank()
         t = _as_kst(now)
-        keyword = BLOG_RANK_KEYWORD
+        keywords = tuple(BLOG_RANK_KEYWORDS)
+        label = BLOG_RANK_LABEL
+        sleep = sleep_fn if sleep_fn is not None else (None if fetcher is not None else time.sleep)
         if not _BLOG_RANK_CB.allow():
             retry = int(math.ceil(_BLOG_RANK_CB.retry_after()))
             rec = {
                 "count": prev.get("count"),
                 "checked_at": prev.get("checked_at") or "",
-                "keyword": keyword,
+                "keyword": prev.get("keyword") or label,
+                "keywords": dict(prev.get("keywords") or {}),
                 "ok": False,
                 "error": (prev.get("error") or f"차단기 열림 ({_BLOG_RANK_CB.reason})")[:200],
                 "skipped": True,
@@ -2845,26 +2914,40 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None)
             print(f"[블로그순위] 차단기 열림 — {retry}초 동안 확인을 건너뜁니다 ({_BLOG_RANK_CB.reason})")
             return rec
         measured = False
+        failed_kw = ""
         try:
-            page = (fetcher or fetch_blog_rank_html)(keyword)
-            posts = parse_blog_rank(page, BLOG_RANK_BLOG_IDS)
+            counts: dict = {}
+            for idx, kw in enumerate(keywords):
+                if idx > 0 and sleep is not None:
+                    sleep(BLOG_RANK_KEYWORD_GAP)
+                failed_kw = kw
+                page = (fetcher or fetch_blog_rank_html)(kw)
+                posts = parse_blog_rank(page, BLOG_RANK_BLOG_IDS)
+                counts[kw] = len(posts)
+                failed_kw = ""
+            total = sum(counts.values())
             record = {
-                "count": len(posts),
+                "count": total,
                 "checked_at": t.strftime("%m-%d %H:%M"),
-                "keyword": keyword,
+                "keyword": label,
+                "keywords": counts,
                 "ok": True,
                 "error": "",
             }
             measured = True
             _BLOG_RANK_CB.record_success()
-            print(f"[블로그순위] '{keyword}' 상위노출 {len(posts)}건 ({t.strftime('%m-%d %H:%M')})")
+            detail = _blog_rank_breakdown(counts) if len(counts) > 1 else ""
+            print(f"[블로그순위] '{label}' 상위노출 {total}건 ({t.strftime('%m-%d %H:%M')})"
+                  + (f" · {detail}" if detail else ""))
         except Exception as exc:  # noqa: BLE001 — 실패해도 패널을 막지 않는다
+            err = f"{failed_kw}: {exc}" if failed_kw else str(exc)
             record = {
                 "count": prev.get("count"),
                 "checked_at": prev.get("checked_at") or "",
-                "keyword": keyword,
+                "keyword": prev.get("keyword") or label,
+                "keywords": dict(prev.get("keywords") or {}),
                 "ok": False,
-                "error": str(exc)[:200],
+                "error": err[:200],
             }
             just_opened = _BLOG_RANK_CB.record_failure(record["error"])
             if just_opened:
@@ -2879,13 +2962,15 @@ def blog_rank_check_once(fetcher=None, now: datetime | None = None, sender=None)
             record["error"] = (record.get("error") or f"저장 실패: {exc}")[:200]
         # v50: 성공적으로 측정됐고, 직전 성공값(같은 키워드·정수 count)이 있으며, 건수가 바뀐 경우에만 알린다.
         #  · 첫 측정(prev.count None)·같은 값·조회/파싱 실패·키워드 변경 때는 보내지 않는다.
+        #  · v51: 라벨이 '포천 차유리' → '핵심 4개' 로 바뀌는 첫 전환은 키워드 불일치라 알림이 나가지 않는다.
         prev_count = prev.get("count")
         prev_ok = bool(prev.get("ok"))
         prev_keyword = str(prev.get("keyword") or "")
         if (measured and prev_ok and isinstance(prev_count, int) and not isinstance(prev_count, bool)
-                and prev_keyword == keyword and record.get("count") != prev_count):
+                and prev_keyword == label and record.get("count") != prev_count):
             try:
-                _notify_blog_rank_change(keyword, prev_count, record["count"], record["checked_at"], sender=sender)
+                _notify_blog_rank_change(label, prev_count, record["count"], record["checked_at"],
+                                         sender=sender, keywords=record.get("keywords"))
             except Exception as exc:  # noqa: BLE001
                 print(f"[블로그순위] 노출 변동 알림 오류: {exc}")
         return record
@@ -2944,7 +3029,7 @@ def start_blog_rank_watcher() -> None:
     if os.environ.get("SEONSIM_BLOG_RANK_WATCH", "1") == "0":
         print("[블로그순위] 감시 꺼짐 (SEONSIM_BLOG_RANK_WATCH=0)")
         return
-    print(f"[블로그순위] 스레드 시작 · '{BLOG_RANK_KEYWORD}' · 기동 {BLOG_RANK_STARTUP_DELAY}초 후 1회 + 매일 KST "
+    print(f"[블로그순위] 스레드 시작 · {BLOG_RANK_LABEL}({' · '.join(BLOG_RANK_KEYWORDS)}) · 기동 {BLOG_RANK_STARTUP_DELAY}초 후 1회 + 매일 KST "
           + " · ".join(f"{h:02d}:{m:02d}" for h, m in BLOG_RANK_SLOT_TIMES))
     threading.Thread(target=blog_rank_watch_loop, daemon=True, name="seonsim-blog-rank").start()
 
@@ -3461,7 +3546,12 @@ async function refresh() {
     if (brEl) {
       if (typeof br.count === 'number' && isFinite(br.count)) {
         brEl.textContent = ' · 상위노출 ' + br.count + (br.checked_at ? ' (' + br.checked_at + ')' : '');
-        brEl.title = '포천 차유리 통합검색 첫 페이지 기준' + (br.checked_at ? ' · ' + br.checked_at + ' 확인' : '');
+        var brKw = '';
+        if (br.keywords && typeof br.keywords === 'object') {
+          brKw = Object.keys(br.keywords).map(function(k){ return k + ' ' + br.keywords[k]; }).join(' · ');
+        }
+        if (!brKw) brKw = (br.keyword || '포천 차유리') + ' 통합검색 첫 페이지 기준';
+        brEl.title = brKw + (br.checked_at ? ' · ' + br.checked_at + ' 확인' : '');
       } else {
         brEl.textContent = '';
       }
@@ -4827,12 +4917,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/blog_rank/check":
             # v40: 상위노출 즉시 재확인 (PIN 필요) — 결과는 비공개 error 포함으로 돌려준다
+            # v51: 키워드별 건수(keywords)도 함께 돌려준다
             rec = blog_rank_check_once()
             self._send_json({
                 "ok": bool(rec.get("ok")),
                 "count": rec.get("count"),
                 "checked_at": rec.get("checked_at") or "",
-                "keyword": rec.get("keyword") or BLOG_RANK_KEYWORD,
+                "keyword": rec.get("keyword") or BLOG_RANK_LABEL,
+                "keywords": dict(rec.get("keywords") or {}),
                 "error": rec.get("error") or "",
             })
             return
